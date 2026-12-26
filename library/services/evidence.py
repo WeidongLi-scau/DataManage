@@ -109,3 +109,39 @@ def collect(user, question, topic, selected, scope):
         if len(rows) >= 12:
             break
     return rows, query
+
+
+def coverage(scope):
+    from django.db.models import Count, Exists, OuterRef, Q
+
+    from library.models import MaterialTextChunk
+
+    indexed = MaterialTextChunk.objects.filter(version_id=OuterRef("current_version_id"))
+    return scope.aggregate(
+        total=Count("pk"),
+        ready=Count("pk", filter=Exists(indexed)),
+        pending=Count("pk", filter=Q(current_version__status__in=["pending", "processing"])),
+        failed=Count("pk", filter=Q(current_version__status="failed")),
+    )
+
+
+def attach_context(rows):
+    from django.db.models import Q
+
+    from library.models import MaterialTextChunk
+
+    if not rows:
+        return
+    ranges = Q()
+    for r in rows:
+        seq = r["chunk_index"]
+        ranges |= Q(version_id=r["version_id"], seq__range=(max(0, seq - 1), seq + 1))
+    chunks = {
+        (v, s): text
+        for v, s, text in MaterialTextChunk.objects.filter(ranges).values_list("version_id", "seq", "content")
+    }
+    for r in rows:
+        v, s = r["version_id"], r["chunk_index"]
+        r["before"] = chunks.get((v, s - 1), "")[-800:]
+        r["original"] = chunks.get((v, s), "")
+        r["after"] = chunks.get((v, s + 1), "")[:800]

@@ -13,6 +13,8 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.views.decorators.cache import never_cache
 
+from library.services.review_queue import navigation
+
 from ...forms import VersionNotesForm
 from ...models import (
     Folder,
@@ -731,6 +733,7 @@ def _build_material_detail_context(
         "reviewable_users": reviewable_users,
         "review_conflict": review_conflict,
         "review_error": review_error,
+        "review_nav": navigation(request, material),
         "is_review_overdue": is_review_overdue,
         "extra_metadata_rows": build_extra_metadata_display(material),
         "folder_path_map": folder_path_map,
@@ -1194,6 +1197,10 @@ def material_detail(request, material_id):
                 }
             )
         messages.success(request, "审阅信息与截止日期已更新。")
+        if request.GET.get("focus") == "1" and request.POST.get("review_position"):
+            from library.services.review_queue import advance
+
+            return advance(request, material.pk)
         return redirect("material_detail", material_id=material.pk)
 
     recent_cls = _pkg_attr("RecentMaterialAccess", RecentMaterialAccess)

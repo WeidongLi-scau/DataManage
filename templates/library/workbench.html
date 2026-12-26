@@ -37,6 +37,7 @@
       <strong class="workbench-stat-value tabular">{{ wb_card_counts.unassigned_reviews }}</strong>
     </a>
   {% endif %}
+  {% if meeting_tasks %}<a class="workbench-stat" href="#wb-meetings"><span class="workbench-stat-label">组会任务</span><strong class="workbench-stat-value tabular">{{ meeting_count }}</strong></a>{% endif %}
   <a class="workbench-stat{% if not my_drafts %} is-zero{% endif %}" href="#wb-drafts">
     <span class="workbench-stat-label">我的草稿</span>
     <strong class="workbench-stat-value tabular">{{ wb_card_counts.drafts }}</strong>
@@ -168,6 +169,18 @@
     </article>
   {% endif %}
 
+  {% if meeting_tasks %}
+    <article class="workbench-card" id="wb-meetings" aria-labelledby="wb-meeting-heading">
+      <div class="workbench-card-head"><h2 id="wb-meeting-heading">组会任务</h2>
+        <a class="table-action" href="{% url 'research_meetings' %}?status=mine">我的全部行动项</a></div>
+      <ul class="workbench-list">{% for task in meeting_tasks %}
+        <li class="workbench-item">
+          <a class="workbench-item-title" href="{% url 'research_meetings' %}?meeting={{ task.meeting_id }}#task-{{ task.pk }}">{{ task.description }}</a>
+          <div class="workbench-item-meta">{{ task.meeting.group }} · {% if task.deadline < today %}已逾期 · {% endif %}{{ task.deadline|date:"Y-m-d" }}</div>
+        </li>
+      {% endfor %}</ul>
+    </article>
+  {% endif %}
   {% if upcoming_deadlines %}
     <article id="wb-deadlines" class="workbench-card" aria-labelledby="wb-deadlines-heading">
       <div class="workbench-card-head">

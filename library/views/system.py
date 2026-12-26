@@ -1584,6 +1584,12 @@ def system_status(request):
     )
 
     stale_cutoff = timezone.now() - timedelta(minutes=getattr(settings, "STALE_PROCESSING_MINUTES", 15))
+    # Byte length distinguishes empty text without decoding every long UTF-8 PDF.
+    empty_pdf = Q(Exact(Coalesce(Length("extracted_text"), 0), 0))
+    if connection.vendor == "postgresql":
+        from django.db.models import Func, IntegerField
+
+        empty_pdf = Q(Exact(Func("extracted_text", function="OCTET_LENGTH", output_field=IntegerField()), 0))
     version_stats = MaterialVersion.objects.aggregate(
         version_count=Count("pk"),
         failed_count=Count("pk", filter=visible_version_q & Q(status=MaterialVersion.Status.FAILED)),
@@ -1598,7 +1604,7 @@ def system_status(request):
         ),
         empty_text_pdf_count=Count(
             "pk",
-            filter=active_current_pdf_q & Q(Exact(Coalesce(Length("extracted_text"), 0), 0)),
+            filter=active_current_pdf_q & empty_pdf,
         ),
         missing_chunk_pdf_count=Count(
             "pk",

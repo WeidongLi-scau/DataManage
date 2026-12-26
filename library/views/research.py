@@ -8,7 +8,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Prefetch, Q
+from django.db.models import Exists, OuterRef, Prefetch, Q
 from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -104,13 +104,32 @@ def research_home(request):
             | Q(current_version__original_name__icontains=query)
             | Q(publication__doi__icontains=query)
         )
+    status = request.GET.get("status", "")
+    pending = desk.experiments_for(request.user).filter(version_id=OuterRef("current_version_id"), verified_at=None)
+    if status == "verify":
+        qs = qs.filter(Exists(pending))
+    elif status not in ("missing", "changed"):
+        status = ""
+    flags = None
+    if status in ("missing", "changed"):
+        flags = desk.checked_flags(request.user, qs)
+        if status == "missing":
+            qs = qs.exclude(pk__in=[k for k, v in flags.items() if not v[0]])
+        else:
+            qs = qs.filter(pk__in=[k for k, v in flags.items() if v[1]])
+    page = _page(qs.annotate(needs_verification=Exists(pending)).order_by("-updated_at", "-pk"), request)
+    if flags is None:
+        flags = desk.checked_flags(request.user, qs.filter(pk__in=[obj.pk for obj in page]))
+    for obj in page:
+        obj.missing_label, obj.version_changed = flags.get(obj.pk, ("定稿文件", False))
     return _render(
         request,
         "records",
-        page=_page(qs.order_by("-updated_at", "-pk"), request),
+        page=page,
         query=query,
+        status=status,
         collection=collection,
-        params=urlencode({"q": query, "collection": collection.pk if collection else ""}),
+        params=urlencode({"q": query, "status": status, "collection": collection.pk if collection else ""}),
     )
 
 
@@ -330,6 +349,9 @@ def research_record(request, material_id):
     material = get_object_or_404(qs, pk=material_id)
     related = list(desk.related_materials(user, material))
     rows, history = desk.delivery_rows(material, related)
+    material.missing_label, material.version_changed = desk.delivery_flags(
+        rows, material.delivery_required, material.current_version_id
+    )
     if request.GET.get("export") in {"manifest", "zip"}:
         payload = {
             "material": material.pk,
@@ -431,11 +453,71 @@ def research_record(request, material_id):
     )
 
 
+def _meeting_task(request, qs):
+    from ..models import MeetingTask
+    from ..services.validation import parse_safe_date
+
+    data = request.POST
+    action = data.get("task_action")
+    with transaction.atomic():
+        meeting = get_object_or_404(
+            qs.select_for_update(of=("self",)), pk=_id(data, "meeting"), closed_at__isnull=False
+        )
+        manage = request.user.pk in {meeting.presenter_id, meeting.organizer_id}
+        if action == "create":
+            task = MeetingTask(meeting=meeting)
+        else:
+            task = get_object_or_404(
+                MeetingTask.objects.select_for_update(), meeting=meeting, pk=_id(data, "task"), closed_at=None
+            )
+            if data.get("snapshot") != task.updated_at.isoformat():
+                raise ValidationError("任务已更新，请刷新核对。")
+        _require(
+            can_annotate_material(request.user, meeting.version.material)
+            and (
+                manage
+                or (
+                    action == "finish"
+                    and task.assignee_id == request.user.pk
+                    and desk.group_people(meeting.group).filter(pk=request.user.pk).exists()
+                )
+            )
+        )
+        if action in ("create", "edit"):
+            assignee = get_object_or_404(desk.group_people(meeting.group), pk=_id(data, "assignee"))
+            _require(
+                accessible_materials(assignee).filter(pk=meeting.version.material_id).exists()
+                and can_annotate_material(assignee, meeting.version.material)
+            )
+            task.assignee = assignee
+            task.description = _text(data, "description")
+            task.deadline = parse_safe_date(data.get("deadline", ""))
+            if not task.deadline:
+                raise ValidationError("请填写有效的任务截止日期。")
+        elif action in ("cancel", "finish"):
+            task.closed_at = timezone.now()
+            task.cancelled = action == "cancel"
+        else:
+            raise Http404
+        task.save()
+        _audit(request, "research.task", task, operation=action, assignee=task.assignee_id)
+
+
 @login_required
 @never_cache
 @require_http_methods(["GET", "POST"])
 def meetings(request):
     qs = desk.meetings_for(request.user)
+    if request.method == "POST" and request.POST.get("task_action"):
+        try:
+            _meeting_task(request, qs)
+        except ValidationError as exc:
+            messages.error(request, exc.messages[0])
+        else:
+            messages.success(request, "组会任务已更新。")
+        return redirect(request.get_full_path())
+    if request.GET.get("meeting"):
+        qs = qs.filter(pk=_id(request.GET, "meeting"))
     if request.method == "POST":
         with transaction.atomic():
             meeting = get_object_or_404(
@@ -456,11 +538,41 @@ def meetings(request):
                 _audit(request, "research.minutes", meeting)
         return redirect("research_meetings")
     status = request.GET.get("status", "")
+    if status in {"tasks", "mine"}:
+        pending = desk.tasks_for(request.user, mine=status == "mine").filter(closed_at=None)
+        return _render(
+            request,
+            "meetings",
+            status=status,
+            open_tasks=[],
+            tasks_page=Paginator(pending, 20).get_page(request.GET.get("tasks_page")),
+        )
     if status in ("open", "closed"):
         qs = qs.filter(closed_at__isnull=status == "open").order_by("date" if status == "open" else "-date", "-pk")
     else:
         status = ""
-    return _render(request, "meetings", page=_page(qs, request), status=status, params=urlencode({"status": status}))
+    from ..models import MeetingTask
+
+    page = _page(
+        qs.prefetch_related(Prefetch("tasks", queryset=MeetingTask.objects.select_related("assignee"))), request
+    )
+    people = desk.meeting_people(
+        [m.group for m in page if m.closed_at and request.user.pk in {m.presenter_id, m.organizer_id}]
+    )
+    for m in page:
+        if request.user.pk in {m.presenter_id, m.organizer_id}:
+            m.people = people.get(m.group_id, [])
+    pending = desk.tasks_for(request.user).filter(closed_at=None)
+    if request.GET.get("meeting"):
+        pending = pending.filter(meeting__group__in=qs.values("group_id"))
+    return _render(
+        request,
+        "meetings",
+        page=page,
+        open_tasks=pending[:5],
+        status=status,
+        params=urlencode({"status": status}),
+    )
 
 
 def _handover_items(user, group, manifest):
@@ -679,7 +791,7 @@ def evidence(request):
     from django.http import HttpResponse
 
     from ..permissions import accessible_collections
-    from ..services.evidence import TOPICS, collect
+    from ..services.evidence import TOPICS, attach_context, collect, coverage
 
     data = request.POST if request.method == "POST" else request.GET
     question = strip_nul(data.get("question", "")).strip()[:200]
@@ -699,6 +811,7 @@ def evidence(request):
     if len(selected) != len(ids):
         raise Http404
     rows, terms = collect(request.user, question, topic, selected, scope) if question else ([], "")
+    attach_context(rows)
     found = {row["material_id"] for row in rows}
     for i, row in enumerate(rows, 1):
         row["ref"] = i
@@ -713,7 +826,9 @@ def evidence(request):
                 [
                     f"[{i}] {row['title']} · v{row['version_number']} · 页 {row['page_number'] or '未标注'} · 段 {row['chunk_index']}",
                     row["sentence"],
-                    reverse("version_preview", args=[row["material_id"], row["version_id"]]),
+                    reverse("version_preview", args=[row["material_id"], row["version_id"]])
+                    + (f"#page={row['page_number']}" if row["page_number"] else ""),
+                    f"版本 ID {row['version_id']} · 段落 {row['chunk_index']} · 字符范围 {row['char_start'] if row['char_start'] is not None else '未标注'}–{row['char_end'] if row['char_end'] is not None else '未标注'}",
                     "",
                 ]
             )
@@ -725,6 +840,7 @@ def evidence(request):
     return _render(
         request,
         "evidence",
+        coverage=coverage(scope.filter(pk__in=ids) if ids else scope) if question else None,
         terms=terms,
         question=question,
         topics=TOPICS,

@@ -1,0 +1,20 @@
+# Optional direct TLS termination, for use with compose.yaml.
+services:
+  web:
+    environment:
+      ENABLE_HTTPS: "1"
+      DJANGO_ALLOWED_HOSTS: "${TLS_HOST:?Set TLS_HOST},localhost,127.0.0.1"
+      CSRF_TRUSTED_ORIGINS: "https://${TLS_HOST}"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import Request,urlopen; urlopen(Request('http://127.0.0.1:8000/health/',headers={'X-Forwarded-Proto':'https'}),timeout=3)"]
+  nginx:
+    ports: !override
+      - "${LAN_BIND_IP:-127.0.0.1}:443:443"
+    volumes:
+      - ./deploy/tls/listener.conf:/etc/nginx/teaminfo-tls/listener.conf:ro
+      - type: bind
+        source: "${TLS_CERT_DIR:?Set TLS_CERT_DIR to an absolute directory outside this checkout}"
+        target: /etc/nginx/teaminfo-cert
+        read_only: true
+        bind:
+          create_host_path: false

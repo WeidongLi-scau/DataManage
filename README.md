@@ -1,5 +1,7 @@
 # DataManage（TeamInfo）— 课题组文档资料管理系统
 
+本轮升级支持连续审阅、交付缺项筛选、组会任务、证据上下文和订阅补发。升级前请阅读[部署说明第 9 节](docs/technical/deployment.md)，确认数据库迁移和可选 HTTPS 配置。
+
 DataManage（TeamInfo）是一套面向课题组与科研团队的内部资料与学术成果管理系统。系统基于 Django 5.2 LTS 服务端渲染架构构建，集成 PostgreSQL、Redis、Meilisearch 与 Nginx，支持在内网环境下稳定提供安全、轻量的知识归档与团队协作体验。
 
 > **开源协议**：本项目采用 [MIT License](LICENSE) 开源授权，详情见 [`LICENSE`](LICENSE) 与 [`CONTRIBUTING.md`](CONTRIBUTING.md)。

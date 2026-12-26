@@ -1,0 +1,7 @@
+  <nav class="rd-nav" aria-label="科研协作栏目">
+    <a href="{% url 'research_home' %}" {% if active == 'records' %}aria-current="true"{% endif %}>科研档案</a>
+    <a href="{% url 'research_evidence' %}" {% if active == 'evidence' %}aria-current="true"{% endif %}>证据助手</a>
+    <a href="{% url 'research_meetings' %}" {% if active == 'meetings' %}aria-current="true"{% endif %}>组会</a>
+    <a href="{% url 'research_handover' %}" {% if active == 'handover' %}aria-current="true"{% endif %}>毕业交接</a>
+    <a href="{% url 'research_quality' %}" {% if active == 'quality' %}aria-current="true"{% endif %}>书目核对</a>
+  </nav>

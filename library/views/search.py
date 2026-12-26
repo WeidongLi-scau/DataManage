@@ -891,7 +891,7 @@ def home(request):
                 if (
                     raw_page in ("", "1")
                     and query
-                    and connection.vendor == "sqlite"
+                    and connection.vendor in {"sqlite", "postgresql"}
                     and not results.query.distinct
                     and not results.query.group_by
                 ):

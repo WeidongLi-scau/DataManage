@@ -221,6 +221,7 @@ MAX_PAT_TTL_DAYS = max(0, int(os.environ.get("MAX_PAT_TTL_DAYS", "365")))
 TEAMINFO_SERVER_VERSION = os.environ.get("TEAMINFO_SERVER_VERSION", "1.0.0").strip() or "1.0.0"
 TEAMINFO_SKILL_VERSION = os.environ.get("TEAMINFO_SKILL_VERSION", "1.0.0").strip() or "1.0.0"
 TEAMINFO_MIN_SKILL_VERSION = os.environ.get("TEAMINFO_MIN_SKILL_VERSION", "1.0.0").strip() or "1.0.0"
+PASSAGE_RANK_VECTOR = os.environ.get("PASSAGE_RANK_VECTOR", "0") == "1"
 MEILI_ENABLED = os.environ.get("MEILI_ENABLED", "1" if os.environ.get("DB_ENGINE") == "postgres" else "0") == "1"
 MEILI_URL = os.environ.get("MEILI_URL", "http://127.0.0.1:7700")
 MEILI_MASTER_KEY = os.environ.get("MEILI_MASTER_KEY", "")

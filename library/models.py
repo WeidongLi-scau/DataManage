@@ -1861,7 +1861,25 @@ class QualityDecision(models.Model):
         indexes = [models.Index(fields=["material", "issue", "snapshot"], name="quality_decision_idx")]
 
 
+class MeetingTask(models.Model):
+    meeting = models.ForeignKey(ReadingMeeting, on_delete=models.CASCADE, related_name="tasks")
+    assignee = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    description = models.CharField(max_length=500)
+    deadline = models.DateField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    closed_at = models.DateTimeField(null=True)
+    cancelled = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["deadline", "pk"]
+        indexes = [models.Index(fields=["assignee", "closed_at", "deadline"], name="meeting_task_queue")]
+
+
 class FilterSubscription(models.Model):
+    last_success = models.DateTimeField(null=True)
+    failed_at = models.DateTimeField(null=True)
+    backlog = models.PositiveIntegerField(default=0)
     started_at = models.DateTimeField(default=timezone.now)
     saved_filter = models.OneToOneField(SavedFilter, on_delete=models.CASCADE, related_name="subscription")
     next_run = models.DateTimeField(db_index=True)

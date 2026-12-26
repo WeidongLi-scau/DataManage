@@ -1,5 +1,6 @@
 import re
 
+from django.conf import settings
 from django.db import connection, transaction
 from django.db.models import BooleanField, Case, F, FloatField, IntegerField, Q, Value, When
 from django.db.models.expressions import RawSQL
@@ -788,10 +789,11 @@ def search_passages_page(
                 "offset": eff_offset,
                 "query": cleaned_query,
             }
+        vector = "rank_vector" if settings.PASSAGE_RANK_VECTOR else "to_tsvector('simple', search_tokens)"
         page_chunks = list(
             chunk_qs.annotate(
                 _ts_rank=RawSQL(
-                    "COALESCE(ts_rank_cd(to_tsvector('simple', search_tokens), to_tsquery('simple', %s)), 0.0)",
+                    f"COALESCE(ts_rank_cd({vector}, to_tsquery('simple', %s)), 0.0)",
                     [combined_tsquery],
                     output_field=FloatField(),
                 )

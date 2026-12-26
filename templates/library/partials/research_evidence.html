@@ -11,6 +11,8 @@
   </form>
 </section>
 {% if question %}
+<p class="muted">范围 {{ coverage.total }} 篇 · 有索引段落 {{ coverage.ready }} 篇 · 处理中 {{ coverage.pending }} 篇 · 提取失败 {{ coverage.failed }} 篇</p>
+{% if not rows %}<p>{% if not coverage.ready %}当前范围暂无可检索段落，请检查附件和提取状态。{% else %}已检索可用段落，未找到符合当前主题的原句。{% endif %}{% if coverage.pending %} 仍有资料处理中，完成后请重新查询。{% endif %}{% if coverage.failed %} 请在资料详情核对提取失败原因。{% endif %}</p>{% endif %}
 {% if comparison %}
 <section class="rd-panel"><h2>逐篇对照 · {{ comparison|length }} 篇</h2>
   <div class="rd-grid">{% for item,hits in comparison %}
@@ -25,6 +27,11 @@
   {% for row in rows %}<article id="evidence-{{ row.ref }}" class="rd-item">
     <h3><a href="{% url 'material_detail' row.material_id %}?q={{ terms|urlencode }}{% if row.page_number %}&amp;page={{ row.page_number }}{% endif %}#sec-preview">[{{ forloop.counter }}] {{ row.title }}</a></h3>
     <blockquote>{{ row.sentence }}</blockquote>
+    <details><summary>查看原文上下文</summary>
+      {% if row.before %}<p class="muted">前一段末尾 · {{ row.before }}</p>{% endif %}
+      <p>{{ row.original|linebreaksbr }}</p>
+      {% if row.after %}<p class="muted">后一段开头 · {{ row.after }}</p>{% endif %}
+    </details>
     <a href="{% url 'version_preview' row.material_id row.version_id %}{% if row.page_number %}#page={{ row.page_number }}{% endif %}">原始版本 v{{ row.version_number }} · {% if row.page_number %}第 {{ row.page_number }} 页{% else %}无页码{% endif %} · 段落索引 {{ row.chunk_index }}</a>
   </article>{% empty %}<p>没有足够的匹配证据。尝试缩短关键词、切换到研究问题或检查文件解析状态。</p>{% endfor %}
   {% for item in missing %}<p class="muted">{{ item.title }} · 本次未提取到可引用的证据</p>{% endfor %}

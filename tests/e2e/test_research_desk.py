@@ -25,6 +25,25 @@ class ResearchDeskBrowserTests(unittest.TestCase):
             file_bytes=b"Experiment accuracy 90%",
             extracted_text="Experiment accuracy 90%",
         )
+        from django.utils import timezone
+
+        from library.models import Material, ReadingMeeting
+
+        for i in range(2):
+            review = Material.objects.create(
+                title=f"Review {i}", uploaded_by=manager, lifecycle_status="in_review", assigned_reviewer=manager
+            )
+            review.groups.add(group)
+        ReadingMeeting.objects.create(
+            title="Discuss",
+            group=group,
+            version=obj.current_version,
+            date=timezone.localdate(),
+            presenter=manager,
+            organizer=manager,
+            follow_up="Repeat",
+            closed_at=timezone.now(),
+        )
         reports = audit_routes_matrix(
             base_url=server.base_url,
             credentials=(manager.username, DEFAULT_E2E_PASSWORD),
@@ -53,12 +72,31 @@ class ResearchDeskBrowserTests(unittest.TestCase):
             await p.fill('input[name=username]',payload.user);
             await p.fill('input[name=password]',payload.pw);
             await Promise.all([p.waitForURL(u=>!u.pathname.includes('/login/')),p.click('button[type=submit]')]);
+            await p.goto('/workbench/?queue=reviews&focus=1');
+            await p.locator('.rd-title').first().click();
+            await p.getByRole('link',{name:'下一篇',exact:true}).click();
+            await p.getByRole('link',{name:'返回队列'}).click();
+            if(!p.url().includes('#review-'))throw Error('missing review anchor');
             await p.goto('/research/');
+            await p.locator('.rd-mobile summary').click();
+            await p.locator('.rd-mobile').getByRole('link',{name:'组会'}).click();
+            await p.getByText('从纪要创建任务').click();
+            await p.locator('select[name=assignee]').selectOption({index:1});
+            await p.locator('input[name=deadline]').fill('2027-03-01');
+            await p.getByRole('button',{name:'确认保存任务'}).click();
+            await p.getByRole('button',{name:'标记完成'}).click();
+            await p.getByText('已完成',{exact:false}).first().waitFor();
+            await p.goto('/research/?q=Sample');
+            await p.locator('select[name=status]').selectOption('missing');
+            await p.locator('.rd-search').getByRole('button',{name:'搜索',exact:true}).click();
+            await p.getByText('缺必交项 · 定稿文件').waitFor();
             await p.locator('.rd-row input[type=checkbox]').check();
             await p.getByText('对比所选资料',{exact:false}).click();
             await p.fill('input[name=question]','accuracy');
             await p.getByRole('button',{name:'查找证据'}).click();
             await p.locator('.rd-item blockquote').filter({hasText:'90%'}).waitFor();
+            await p.getByText('查看原文上下文').first().click();
+            if(await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth)) throw Error('evidence overflow');
             await p.goto(payload.record);
             await p.getByText('设置本成果的必交项').click();
             await p.locator('input[name=required][value=code]').check();

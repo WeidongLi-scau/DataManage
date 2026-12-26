@@ -363,14 +363,36 @@ def main() -> int:
         if args.busy:
             from django.utils import timezone
 
+            from library.models import MeetingTask, ReadingMeeting
+
+            meet = ReadingMeeting.objects.create(
+                group=g1,
+                version=pdf_main.current_version,
+                date=timezone.localdate(),
+                title="触觉感知论文复现讨论",
+                organizer=actor,
+                presenter=actor,
+                questions="不同采集频率下的结果是否稳定？",
+                pages="第 3 节",
+                conclusion="补充不同采样率下的误差对比。",
+                follow_up="补充采样率实验",
+                closed_at=timezone.now(),
+            )
+            MeetingTask.objects.create(
+                meeting=meet,
+                assignee=actor,
+                description=meet.follow_up,
+                deadline=timezone.localdate() + datetime.timedelta(days=3),
+            )
             for n in range(20):
-                Material.objects.create(
+                review = Material.objects.create(
                     title=f"实验方案 {n + 1:02d} · 多传感器标定与多模态模型消融实验",
                     assigned_reviewer=actor,
                     uploaded_by=wang,
                     lifecycle_status="in_review",
                     due_date=timezone.localdate() - datetime.timedelta(days=1) if n == 0 else None,
-                ).groups.add(g1)
+                )
+                review.groups.add(g1)
         all_routes = [
             ("login", "/login/", False),
             ("home", "/", True),
@@ -397,6 +419,7 @@ def main() -> int:
         if args.member:
             all_routes = [row for row in all_routes if row[0] not in {"manage_home", "handover"}]
         if args.busy:
+            all_routes.append(("review_detail", f"/materials/{review.pk}/?queue=reviews&focus=1", True))
             all_routes.append(("review_queue", "/workbench/?queue=reviews&focus=1", True))
         all_contexts = [
             {"label": "1440-light", "w": 1440, "h": 900, "scheme": "light"},

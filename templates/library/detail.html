@@ -4,11 +4,17 @@
 {% block extra_js %}<script src="{% static 'library/js/detail-workspace.js' %}" defer></script><script src="{% static 'library/js/list-actions.js' %}" defer></script>{% if preview_kind == 'markdown' or preview_kind == 'ipynb' %}<script src="{% static 'library/vendor/katex/katex.min.js' %}" defer></script><script src="{% static 'library/vendor/katex/katex-render.js' %}" defer></script>{% endif %}{% if preview_kind == 'pdf' %}<script type="module" src="{% static 'library/vendor/pdfjs/teaminfo-pdf-viewer.mjs' %}"></script>{% endif %}{% endblock %}
 {% block content %}
 {% archive_location material as location %}
+{% if review_nav %}<nav class="heading-actions" aria-label="连续审阅">
+<a class="button secondary" href="{{ review_nav.back }}">返回队列</a>
+{% if review_nav.previous %}<a class="button secondary" href="{{ review_nav.previous }}">上一篇</a>{% endif %}
+<span class="tabular">{{ review_nav.position }} / {{ review_nav.total }} · 后续 {{ review_nav.remaining }} 项</span>
+{% if review_nav.next %}<a class="button primary" href="{{ review_nav.next }}">下一篇</a>{% endif %}
+</nav>{% endif %}
 <div class="detail-top">
   <div class="heading-actions detail-nav-group">
-    <a class="back-link" href="{% url 'home' %}{% if request.GET.results %}?{{ request.GET.results|urlencode:'=&%' }}#hit-{{ request.GET.hit|urlencode }}{% endif %}">{% ui_icon 'i-arrow-left' %} {% if request.GET.results %}返回段落结果 · 第 {{ request.GET.hit }} 处{% else %}返回资料列表{% endif %}</a>
+    {% if not review_nav %}<a class="back-link" href="{% url 'home' %}{% if request.GET.results %}?{{ request.GET.results|urlencode:'=&%' }}#hit-{{ request.GET.hit|urlencode }}{% endif %}">{% ui_icon 'i-arrow-left' %} {% if request.GET.results %}返回段落结果 · 第 {{ request.GET.hit }} 处{% else %}返回资料列表{% endif %}</a>{% endif %}
     {% if location %}
-      <span class="detail-top-sep" aria-hidden="true"></span>
+      {% if not review_nav %}<span class="detail-top-sep" aria-hidden="true"></span>{% endif %}
       <a class="back-link detail-path-link" href="{% url 'folder_browse' location.folder.group_id location.folder.pk %}">{{ location.path }}</a>
     {% endif %}
   </div>

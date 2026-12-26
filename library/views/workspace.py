@@ -9,7 +9,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Exists, F, OuterRef, Prefetch, Q
-from django.http import Http404, HttpResponse, JsonResponse, QueryDict
+from django.http import HttpResponse, JsonResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import NoReverseMatch, reverse
 from django.utils import timezone
@@ -32,9 +32,6 @@ from ..models import (
 from ..permissions import (
     _UNSET,
     accessible_materials,
-    is_restricted_security_role,
-    is_unrestricted_staff,
-    managed_group_id_set,
     visible_group_id_set,
 )
 from ..services.bibliography import (
@@ -539,53 +536,30 @@ def workbench(request):
         if len(items) > size:
             paginator = Paginator(queryset, size)
             page = paginator.get_page(request.GET.get("page") if request.GET.get("queue") == key else 1)
+            if page.number == 1:
+                page.object_list = items[:size]
             counts[key] = paginator.count
             pages[key] = page
             return items[:size] if page.number == 1 else list(page)
         counts[key] = len(items)
         return items
 
-    reviews = base_materials.filter(lifecycle_status=Material.LifecycleStatus.IN_REVIEW).order_by(
-        F("due_date").asc(nulls_last=True), "-updated_at", "-pk"
-    )
-    mine = reviews.filter(assigned_reviewer=request.user)
-    unassigned = reviews.filter(assigned_reviewer__isnull=True)
-    can_manage_any_group = False
-    if not is_restricted_security_role(request.user):
-        if is_unrestricted_staff(request.user):
-            can_manage_any_group = True
-        elif managed_ids := managed_group_id_set(request.user):
-            can_manage_any_group = True
-            unassigned = unassigned.filter(
-                Exists(
-                    Material.groups.through.objects.filter(material_id=OuterRef("pk"), archivegroup_id__in=managed_ids)
-                )
-            )
-            unassigned = unassigned.exclude(
-                Exists(
-                    Material.groups.through.objects.filter(
-                        material_id=OuterRef("pk"), archivegroup__is_active=True
-                    ).exclude(archivegroup_id__in=managed_ids)
-                )
-            )
+    from ..permissions import accessible_groups
+    from ..services.review_queue import review_queues, scope
+
+    queues = review_queues(request.user, base_materials)
+    mine, unassigned, can_manage_any_group = queues
     focus = request.GET.get("queue")
     if focus in {"reviews", "unassigned_reviews"} and request.GET.get("focus") == "1":
-        if focus == "unassigned_reviews" and not can_manage_any_group:
-            raise Http404
-        qs = mine if focus == "reviews" else unassigned
-        due = request.GET.get("due", "")
-        if due == "late":
-            qs = qs.filter(due_date__lt=today)
-        elif due == "today":
-            qs = qs.filter(due_date=today)
-        elif due == "none":
-            qs = qs.filter(due_date=None)
-        else:
-            due = ""
+        qs, params = scope(request.user, request.GET, queues)
         page = Paginator(qs, 20).get_page(request.GET.get("page"))
-        return render(request, "library/review_queue.html", dict(page=page, focus=focus, due=due, today=today))
+        return render(
+            request,
+            "library/review_queue.html",
+            dict(page=page, today=today, projects=accessible_groups(request.user), params=urlencode(params), **params),
+        )
     assigned_reviews = queue("reviews", mine)
-    unassigned_in_review = queue("unassigned_reviews", unassigned if can_manage_any_group else reviews.none())
+    unassigned_in_review = queue("unassigned_reviews", unassigned)
     for item in assigned_reviews + unassigned_in_review:
         item.is_overdue = bool(item.due_date and item.due_date < today)
     unassigned_review_queue_url = "?queue=unassigned_reviews&lifecycle_status=in_review&focus=1"
@@ -627,17 +601,18 @@ def workbench(request):
         )
         .distinct()
         .select_related("material", "material__folder", "material__folder__group", "author")
-        .prefetch_related(
-            Prefetch(
-                "replies",
-                queryset=MaterialAnnotation.objects.select_related("author").order_by("created_at", "pk"),
-            )
+        .annotate(
+            reply_count=MaterialAnnotation.objects.filter(parent_id=OuterRef("pk"))
+            .order_by()
+            .values("parent_id")
+            .annotate(total=Count("pk"))
+            .values("total")[:1]
         )
         .order_by("-updated_at", "-pk"),
     )
     unresolved_annotations = []
     for ann in raw_annotations:
-        ann.reply_count = len(ann.replies.all())
+        ann.reply_count = ann.reply_count or 0
         hint_target = parse_location_hint(ann.location_hint)
         ann.target_page = hint_target["num"] if (hint_target and hint_target["kind"] == "page") else None
         detail_url = _safe_reverse("material_detail", ann.material_id)
@@ -762,6 +737,13 @@ def workbench(request):
     if not expiring_pats:
         wb_empty_cards.append({"key": "tokens", "anchor_id": "wb-tokens", "label": "即将过期令牌", "count": 0})
 
+    from django.db.models import Window
+
+    from ..services.research import tasks_for
+
+    meeting_tasks = list(
+        tasks_for(request.user, mine=True).filter(closed_at=None).annotate(total=Window(expression=Count("pk")))[:5]
+    )
     workbench_is_all_empty = not any(
         (
             assigned_reviews,
@@ -773,6 +755,7 @@ def workbench(request):
             expiring_pats,
             pending_batches,
             recent_visits,
+            meeting_tasks,
         )
     )
 
@@ -783,6 +766,8 @@ def workbench(request):
         {
             "today": today,
             "now": now,
+            "meeting_tasks": meeting_tasks,
+            "meeting_count": meeting_tasks[0].total if meeting_tasks else 0,
             "workbench_is_all_empty": workbench_is_all_empty,
             "assigned_reviews": assigned_reviews,
             "unassigned_in_review": unassigned_in_review,

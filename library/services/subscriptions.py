@@ -88,6 +88,10 @@ def _local_search(user, query, **kwargs):
     return search_materials(user, query, database_only=True)
 
 
+BATCH_SIZE = 500
+MAX_BATCHES = 3
+
+
 def dispatch_subscriptions(*, now=None, dry_run=False):
     now = now or timezone.now()
     due = FilterSubscription.objects.filter(next_run__lte=now, saved_filter__user__is_active=True)
@@ -113,30 +117,41 @@ def dispatch_subscriptions(*, now=None, dry_run=False):
                     )
                     .exclude(Exists(prior))
                 )
-                batch = list(changed.order_by("pk").values_list("pk", "current_version_id").distinct()[:500])
-                if batch and not dry_run:
+                # Bound each maintenance pass. One inbox entry covers all chunks in this pass.
+                limit = BATCH_SIZE * MAX_BATCHES
+                candidates = changed.order_by("pk").values_list("pk", "current_version_id").distinct()
+                rows = list(candidates[: limit + 1])
+                if dry_run:
+                    continue
+                sub.backlog = candidates.count() - limit if len(rows) > limit else 0
+                sub.backlog = max(0, sub.backlog)
+                first = None
+                for start in range(0, min(len(rows), limit), BATCH_SIZE):
                     hits = SubscriptionHit.objects.bulk_create(
                         [
                             SubscriptionHit(subscription=sub, material_id=mid, version_key=vid or 0, delivered_at=now)
-                            for mid, vid in batch
+                            for mid, vid in rows[start : start + BATCH_SIZE]
                         ]
                     )
+                    if first is None:
+                        first = hits[0].pk
+                if first:
                     Notification.objects.create(
                         recipient=saved.user,
                         kind="subscription",
                         title="订阅检索有新资料或新版本",
                         body=saved.name,
-                        link_url=reverse("research_updates", args=[saved.pk]) + f"?batch={hits[0].pk}",
-                        dedup_key=f"subscription:{sub.pk}:{sub.last_run.isoformat()}",
+                        link_url=reverse("research_updates", args=[saved.pk]) + f"?batch={first}",
+                        dedup_key=f"subscription:{sub.pk}:{first}",
                     )
-                    created += 1
-                if not dry_run:
-                    sub.last_run = now
-                    sub.next_run = now + timedelta(days=7 if sub.weekly else 1)
-                    sub.save(update_fields=["last_run", "next_run"])
-        except (ValueError, LookupError):
-            logger.warning("Invalid or unavailable saved filter for subscription %s", pk)
+                sub.last_run = sub.last_success = now
+                sub.failed_at = None
+                sub.next_run = now if sub.backlog else now + timedelta(days=7 if sub.weekly else 1)
+                sub.save(update_fields=["last_run", "last_success", "failed_at", "backlog", "next_run"])
+            created += int(bool(first))
         except Exception as exc:
-            # The atomic block has rolled back. Keep this subscription due for retry.
+            # The atomic block has rolled back. Retain the original due date for retry.
+            if not dry_run:
+                due.filter(pk=pk).update(failed_at=now)
             logger.error("Subscription %s deferred after %s", pk, type(exc).__name__)
     return created

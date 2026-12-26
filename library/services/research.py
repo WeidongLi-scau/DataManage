@@ -62,13 +62,14 @@ def fingerprint(material):
     return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
 
 
-def delivery_rows(material, related):
+def delivery_rows(material, related, checks=None):
     by_id = {obj.pk: obj for obj in related}
-    checks = (
-        material.delivery_checks.all()
-        .select_related("version", "evidence", "checked_by")
-        .defer("version__extracted_text", "evidence__extracted_text")
-    )
+    if checks is None:
+        checks = (
+            material.delivery_checks.all()
+            .select_related("version", "evidence", "checked_by")
+            .defer("version__extracted_text", "evidence__extracted_text")
+        )
     latest = {}
     history = []
     for check in checks:
@@ -261,3 +262,100 @@ def delivery_archive(user, material, rows, payload):
     except Exception:
         output.close()
         raise
+
+
+def delivery_flags(rows, required, version_id):
+    missing = next((r["label"] for r in rows if not r["valid"] and (not r["optional"] or r["kind"] in required)), "")
+    changed = any(
+        r["check"]
+        and not r["valid"]
+        and (
+            r["check"].version_id != version_id
+            or r["evidence"]
+            and r["evidence"].current_version_id != r["check"].evidence_id
+        )
+        for r in rows
+    )
+    return missing, changed
+
+
+def checked_flags(user, qs):
+    """Inspect only previously checked records, in bounded batches, never load attachment text."""
+    from collections import defaultdict
+
+    from django.db.models import Max
+
+    ids = qs.filter(Exists(DeliveryCheck.objects.filter(material_id=OuterRef("pk"))))
+    flags = {}
+    for batch in _batches(
+        ids.order_by("pk")
+        .select_related("publication", "current_version")
+        .prefetch_related(None)
+        .iterator(chunk_size=300)
+    ):
+        keys = [obj.pk for obj in batch]
+        latest = (
+            DeliveryCheck.objects.filter(material_id__in=keys)
+            .order_by()
+            .values("material_id", "kind")
+            .annotate(last=Max("pk"))
+            .values("last")
+        )
+        checks = defaultdict(list)
+        for check in (
+            DeliveryCheck.objects.filter(pk__in=latest)
+            .select_related("version", "evidence")
+            .defer("version__extracted_text", "evidence__extracted_text")
+        ):
+            checks[check.material_id].append(check)
+        edges = MaterialRelation.objects.filter(Q(from_material_id__in=keys) | Q(to_material_id__in=keys)).values_list(
+            "from_material_id", "to_material_id"
+        )
+        related = defaultdict(set)
+        for left, right in edges:
+            related[left].add(right)
+            related[right].add(left)
+        targets = {c.evidence.material_id for values in checks.values() for c in values if c.evidence_id}
+        visible = (
+            accessible_materials(user)
+            .prefetch_related(None)
+            .select_related(None)
+            .defer(None)
+            .only("pk", "current_version_id")
+            .filter(current_version__isnull=False)
+            .in_bulk(targets)
+        )
+        for obj in batch:
+            rows, _ = delivery_rows(obj, [visible[k] for k in related[obj.pk] if k in visible], checks[obj.pk])
+            flags[obj.pk] = delivery_flags(rows, obj.delivery_required, obj.current_version_id)
+    return flags
+
+
+def _batches(objects):
+    from itertools import islice
+
+    while batch := list(islice(objects, 300)):
+        yield batch
+
+
+def tasks_for(user, *, mine=False):
+    from library.models import MeetingTask
+
+    tasks = MeetingTask.objects.filter(meeting__in=meetings_for(user).order_by().values("pk")).select_related(
+        "meeting", "assignee", "meeting__group"
+    )
+    if mine:
+        tasks = tasks.filter(assignee=user).filter(
+            Exists(
+                ArchiveGroup.members.through.objects.filter(
+                    archivegroup_id=OuterRef("meeting__group_id"), user_id=user.pk
+                )
+            )
+            | Exists(
+                ArchiveGroup.managers.through.objects.filter(
+                    archivegroup_id=OuterRef("meeting__group_id"), user_id=user.pk
+                )
+            )
+            | Exists(GroupMembership.objects.filter(group_id=OuterRef("meeting__group_id"), user=user))
+        )
+    return tasks

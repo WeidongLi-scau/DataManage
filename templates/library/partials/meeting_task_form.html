@@ -1,0 +1,17 @@
+{% load library_extras %}
+<details>
+  <summary>{% if task %}改派或修改期限{% else %}从纪要创建任务{% endif %}</summary>
+  <form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="meeting" value="{{ meeting.pk }}">
+    <input type="hidden" name="task_action" value="{% if task %}edit{% else %}create{% endif %}">
+    {% if task %}<input type="hidden" name="task" value="{{ task.pk }}"><input type="hidden" name="snapshot" value="{{ task.updated_at.isoformat }}">{% endif %}
+    <p class="muted">关联导读资料 · {{ meeting.version }}。请确认负责人可访问并参与讨论。</p>
+    <label>行动项<textarea name="description" required maxlength="500">{{ task.description|default:meeting.follow_up }}</textarea></label>
+    <label>负责人<select required name="assignee"><option value="">选择项目成员</option>
+      {% for person in meeting.people %}<option value="{{ person.pk }}"{% if task.assignee_id == person.pk %} selected{% endif %}>{{ person|display_name }}</option>{% endfor %}
+    </select></label>
+    <label>截止日期<input required type="date" name="deadline" value="{{ task.deadline|date:'Y-m-d' }}"></label>
+    <button class="button secondary">确认保存任务</button>
+  </form>
+</details>

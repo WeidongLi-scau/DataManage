@@ -558,3 +558,280 @@ class ResearchDeskTests(TestCase):
             PublicationMetadata.objects.create(material=paper, publication_year=year, publication_date=day)
         page = self.client.get("/research/quality/?issue=conflict").context["page"]
         self.assertEqual([m.title for m in page], ["2024-02-29"])
+
+    def test_first_page_reuses_probe(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        for i in range(13):
+            self.material(str(i), assigned_reviewer=self.manager, lifecycle_status="in_review")
+        with CaptureQueriesContext(connection) as queries:
+            page = self.client.get("/workbench/")
+        self.assertIsInstance(page.context["pages"]["reviews"].object_list, list)
+        self.assertFalse(any("in_review" in q["sql"] and q["sql"].endswith("LIMIT 12") for q in queries))
+        self.assertEqual(len(self.client.get("/workbench/?queue=reviews&page=999").context["assigned_reviews"]), 1)
+
+    def test_review_continuation_and_scope(self):
+        for n in range(22):
+            self.material(f"queued {n}", assigned_reviewer=self.manager, lifecycle_status="in_review")
+        other = self.material("elsewhere", assigned_reviewer=self.manager, lifecycle_status="in_review")
+        other.groups.clear()
+        params = f"queue=reviews&focus=1&due=none&project={self.group.pk}"
+        q = self.client.get("/workbench/?" + params + "&page=2")
+        self.assertEqual(q.context["page"].paginator.count, 22)
+        first, second = list(q.context["page"])
+        page = self.client.get(f"/materials/{first.pk}/?" + params)
+        nav = page.context["review_nav"]
+        self.assertEqual(nav["remaining"], 1)
+        self.assertIn(f"page=2#review-{first.pk}", nav["back"])
+        self.assertContains(page, "上一篇")
+        self.assertIn(f"/materials/{second.pk}/", nav["next"])
+        changed = self.client.post(
+            f"/materials/{first.pk}/lifecycle/?" + params, {"review_position": 21, "lifecycle_status": "approved"}
+        )
+        self.assertEqual(changed.url, nav["next"])
+        self.client.force_login(self.outside)
+        self.assertEqual(self.client.get(nav["next"]).status_code, 404)
+
+    def test_delivery_filter_stale_and_hidden(self):
+        from library.models import MaterialRelation
+
+        paper = self.material("For delivery", delivery_required=["code"])
+        version = self.version(paper)
+        code = self.material("Code")
+        evidence = self.version(code)
+        MaterialRelation.objects.create(from_material=paper, to_material=code)
+        url = f"/research/materials/{paper.pk}/"
+        for kind in ("source", "final", "code"):
+            self.client.post(
+                url, {"action": "check", "kind": kind, "version": version.pk, "note": "OK", "evidence": evidence.pk}
+            )
+        self.client.force_login(self.author)
+
+        def count(state):
+            return self.client.get("/research/", {"status": state, "q": "For delivery"}).context["page"].paginator.count
+
+        self.assertEqual(count("missing"), 0)
+        self.version(code, 2)
+        self.assertEqual(count("changed"), 1)
+        self.assertEqual(count("missing"), 1)
+        code.groups.clear()
+        self.assertEqual(count("changed"), 0)
+        self.assertEqual(count("missing"), 1)
+        self.assertNotContains(self.client.get("/research/?status=missing"), "Code")
+
+    def test_meeting_task_confirmation_reassign_and_revocation(self):
+        from library.models import MeetingTask, ReadingMeeting
+
+        self.group.members.add(self.outside)
+        paper = self.material()
+        meet = ReadingMeeting.objects.create(
+            group=self.group,
+            version=self.version(paper),
+            date=timezone.localdate(),
+            title="group",
+            organizer=self.manager,
+            presenter=self.author,
+            follow_up="prototype",
+            closed_at=timezone.now(),
+        )
+        url = "/research/meetings/"
+        self.assertContains(self.client.get(url), "从纪要创建任务")
+        self.assertFalse(MeetingTask.objects.exists())
+        data = {
+            "meeting": meet.pk,
+            "task_action": "create",
+            "description": "验证交付实验",
+            "deadline": "2027-01-01",
+            "assignee": self.author.pk,
+        }
+        self.client.post(url, data)
+        task = MeetingTask.objects.get()
+        self.client.force_login(self.author)
+        self.assertContains(self.client.get("/workbench/"), "验证交付实验")
+        data.update(task=task.pk, task_action="edit", snapshot=task.updated_at.isoformat(), assignee=self.outside.pk)
+        self.client.post(url, data)
+        self.assertNotContains(self.client.get("/workbench/"), "验证交付实验")
+        task.refresh_from_db()
+        self.assertEqual(task.assignee_id, self.outside.pk)
+        self.client.force_login(self.outside)
+        self.assertEqual(self.client.post(url, {**data, "snapshot": task.updated_at.isoformat()}).status_code, 403)
+        self.assertContains(self.client.get("/workbench/"), "验证交付实验")
+        self.group.members.remove(self.outside)
+        self.assertNotContains(self.client.get("/workbench/"), "验证交付实验")
+        self.assertEqual(
+            self.client.post(
+                url, {**data, "task_action": "finish", "snapshot": task.updated_at.isoformat()}
+            ).status_code,
+            404,
+        )
+        self.client.force_login(self.manager)
+        self.client.post(url, {**data, "task_action": "cancel", "snapshot": task.updated_at.isoformat()})
+        task.refresh_from_db()
+        self.assertTrue(task.cancelled)
+        self.assertNotContains(self.client.get(url + "?status=tasks"), "全部未完成行动项")
+
+    def test_subscription_backlog_and_retry(self):
+        from unittest.mock import patch
+
+        from library.models import Notification, SavedFilter, SubscriptionHit
+        from library.services.subscriptions import dispatch_subscriptions
+
+        saved = SavedFilter.objects.create(user=self.manager, name="large", query_string="q=sample")
+        self.client.post(f"/filters/saved/{saved.pk}/subscribe/", {"frequency": "weekly"})
+        Material.objects.bulk_create([Material(title=f"sample {i}", uploaded_by=self.manager) for i in range(1201)])
+        now = timezone.now() + timedelta(days=8)
+        sub = saved.subscription
+        with (
+            patch("library.services.subscriptions.matches", side_effect=RuntimeError),
+            self.assertLogs("library.services.subscriptions", level="ERROR"),
+        ):
+            self.assertEqual(dispatch_subscriptions(now=now), 0)
+        sub.refresh_from_db()
+        self.assertEqual(sub.failed_at, now)
+        self.assertContains(self.client.get("/filters/saved/"), "下轮维护重试")
+        self.assertEqual(dispatch_subscriptions(now=now), 1)
+        self.assertEqual(SubscriptionHit.objects.count(), 1201)
+        self.assertEqual(Notification.objects.filter(kind="subscription").count(), 1)
+        self.assertEqual(
+            self.client.get(Notification.objects.get(kind="subscription").link_url).context["page"].paginator.count,
+            1201,
+        )
+        sub.refresh_from_db()
+        self.assertIsNone(sub.failed_at)
+        self.assertEqual(sub.last_success, now)
+        self.assertEqual(dispatch_subscriptions(now=now), 0)
+        for i in range(5):
+            self.material(f"sample fresh {i}")
+        now += timedelta(days=8)
+        with patch("library.services.subscriptions.BATCH_SIZE", 1):
+            self.assertEqual(dispatch_subscriptions(now=now), 1)
+        sub.refresh_from_db()
+        self.assertEqual(sub.backlog, 2)
+        self.assertEqual(dispatch_subscriptions(now=now + timedelta(hours=1)), 1)
+        self.assertEqual(SubscriptionHit.objects.count(), 1206)
+
+    def test_evidence_coverage_and_adjacent(self):
+        from library.models import MaterialTextChunk
+
+        m = self.material()
+        v = self.version(m)
+        first = MaterialTextChunk.objects.get(version=v)
+        MaterialTextChunk.objects.create(version=v, seq=first.seq + 1, content="later context")
+        second = self.material("Pending")
+        pending = self.version(second, text="")
+        type(v).objects.filter(pk=pending.pk).update(status="processing")
+        url = "/research/evidence/"
+        page = self.client.get(url, {"question": "Tactile"})
+        self.assertContains(page, "later context")
+        self.assertEqual(page.context["coverage"]["pending"], 1)
+        selected = self.client.get(url, {"question": "Tactile", "material": second.pk})
+        self.assertNotContains(selected, "later context")
+        self.assertContains(selected, "暂无可检索段落")
+        export = self.client.post(url, {"question": "Tactile", "export": "1"})
+        self.assertIn(f"版本 ID {v.pk}", export.content.decode())
+
+    def test_postgres_rank_vector_tracks_updates(self):
+        from django.db import connection
+
+        if connection.vendor != "postgresql":
+            self.skipTest("PostgreSQL generated column")
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        from library.models import MaterialTextChunk
+        from library.services.search.passages import search_passages_page
+
+        def command(operation):
+            call_command("passage_rank_vector", operation, stdout=StringIO())
+
+        command("install")
+        command("status")
+        m = self.material("rank")
+        v = self.version(m)
+        chunk = MaterialTextChunk.objects.get(version=v)
+        for tokens in ["tactile", "touch tactile tactile", "touch"]:
+            MaterialTextChunk.objects.filter(pk=chunk.pk).update(search_tokens=tokens)
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT rank_vector = to_tsvector('simple',search_tokens), ts_rank_cd(to_tsvector('simple',search_tokens),to_tsquery('simple','tactile')) FROM library_materialtextchunk WHERE id=%s",
+                    [chunk.pk],
+                )
+                equal, rank = cursor.fetchone()
+            self.assertTrue(equal)
+            results = search_passages_page("tactile", self.manager, material_id=m.pk)["items"]
+            with self.settings(PASSAGE_RANK_VECTOR=True):
+                self.assertEqual(results, search_passages_page("tactile", self.manager, material_id=m.pk)["items"])
+            if "tactile" in tokens:
+                self.assertEqual(results[0]["score"], round(float(rank), 4))
+            else:
+                self.assertFalse(results)
+
+        # Django TestCase keeps foreign keys deferred until teardown. Flush before test-only DDL.
+        with connection.cursor() as cursor:
+            cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
+        command("remove")
+        command("status")
+
+    def test_search_window_scope_and_sparse_results(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        self.client.force_login(self.author)
+        paper = self.material("触觉研究", description="pickup")
+        self.material("无关")
+        hidden = self.material("触觉研究 hidden")
+        hidden.groups.clear()
+        with CaptureQueriesContext(connection) as queries:
+            simple = self.client.get("/", {"q": "pickup"})
+        self.assertTrue(any("OVER ()" in query["sql"] for query in queries))
+        self.assertEqual(simple.context["page_obj"].paginator.count, 1)
+        response = self.client.get("/", {"q": "触觉研究", "group": self.group.pk})
+        page = response.context["page_obj"]
+        self.assertEqual(page.paginator.count, 1)
+        self.assertEqual(page.object_list[0].pk, paper.pk)
+        empty = self.client.get("/", {"q": "pickup", "after": "2099-01-01"})
+        self.assertEqual(empty.context["page_obj"].paginator.count, 0)
+
+    def test_archive_verification_filter_rechecks_all_inputs(self):
+        from library.models import ExperimentRecord
+
+        paper = self.material("needs replication")
+        v = self.version(paper)
+        artifact = self.material("private artifact")
+        source = self.version(artifact)
+        ExperimentRecord.objects.create(version=v, code=source, dataset=source, output=source, author=self.author)
+        path = "/research/?status=verify"
+        self.client.force_login(self.author)
+        self.assertContains(self.client.get(path), "needs replication")
+        artifact.groups.clear()
+        self.assertNotContains(self.client.get(path), "needs replication")
+        artifact.groups.add(self.group)
+        self.version(paper, 2)
+        self.assertNotContains(self.client.get(path), "needs replication")
+
+    def test_meeting_task_user_queue_paginates(self):
+        from library.models import MeetingTask, ReadingMeeting
+
+        paper = self.material()
+        meet = ReadingMeeting.objects.create(
+            group=self.group,
+            version=self.version(paper),
+            date=timezone.localdate(),
+            title="Meeting",
+            organizer=self.manager,
+            presenter=self.author,
+            closed_at=timezone.now(),
+        )
+        for n in range(21):
+            MeetingTask.objects.create(
+                meeting=meet, description=f"action-{n}", deadline=timezone.localdate(), assignee=self.author
+            )
+        self.client.force_login(self.author)
+        response = self.client.get("/workbench/")
+        self.assertEqual(response.context["meeting_count"], 21)
+        self.assertEqual(len(response.context["meeting_tasks"]), 5)
+        page = self.client.get("/research/meetings/?status=mine&tasks_page=2")
+        self.assertContains(page, "action-20")
+        self.assertNotContains(page, "action-10")

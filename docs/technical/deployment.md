@@ -290,3 +290,31 @@ bash scripts/restore.sh --mode sqlite --archive ./backups/teaminfo-backup-sqlite
 2. 在使用新代码的应用环境执行 `python manage.py migrate --noinput` 和 `python manage.py collectstatic --noinput`，按部署方式重启 Web、工作进程和维护服务。检查 `python manage.py check --deploy`，核对静态资源与上传存储挂载。
 3. 按第 6 节启用周期维护。用 `python manage.py run_maintenance --dry-run --json` 检查配置，演练不会发通知或推进订阅时间。正式运行的 `subscription_alerts_created` 为新建通知数。每天或每周为最小投递间隔，实际投递取决于维护调度。单条异常保持到期以便重试。科研和订阅通知仅进站内收件箱。
 4. 验收时用两组账号检查交付导出、撤权、旧批注复审、接收确认和订阅打开。大于 8 MiB 的 ZIP 可落到临时盘，注意容量与请求超时。生产回退前保留新增科研数据，逆迁移会删除相应表及字段，应优先恢复成套副本并核对附件。
+
+## 9. 协作任务与直接 HTTPS
+
+### 数据库与应用
+
+先备份并完成归档检查。在隔离副本运行迁移计划，确认迁移窗口内暂停写入。0032 添加组会任务和订阅进度字段。默认不重写段落表。可选加速仅适用于 PostgreSQL，在维护窗口执行 `python manage.py passage_rank_vector install`，运行 `python manage.py passage_rank_vector status` 确认 installed=True，再设置 `PASSAGE_RANK_VECTOR=1` 并重启所有应用服务。恢复副本后也要核对列是否存在。先关掉该设置并重启所有服务，再用 `python manage.py passage_rank_vector remove` 移除加速列。PostgreSQL 添加列会重写段落表并获取排他锁，需按实际库规模预留表重写、索引和 WAL 空间。升级前先在相近规模副本测量，不要在高峰时直接执行。先迁移，再发布新版 Web、Worker、维护服务和静态资源。回退应用先使用旧镜像，保留新表和字段；移除生成列不会立即释放全部空间。已写入的组会任务在回退 0032 时会被删除。运行维护服务可按第 6 节启用 maintenance 配置。
+
+### 可选的 Nginx 直接 TLS
+
+已有 TLS 网关的环境继续使用第 5 节中的代理配置。没有网关的独立部署可使用 Docker Compose 2.24.4 或更新版本合并 [compose.https.yaml](../../compose.https.yaml)。默认 compose.yaml 仍提供原 HTTP 入口。切换前确保 443 可用、DNS 正确，客户端信任证书链；使用签发给实际域名的证书。不要将证书私钥放入仓库、构建目录或静态文件。将 fullchain.pem 和 privkey.pem 放到专用的外部目录中，挂载目录要能独立读取文件，不能包含指向挂载范围之外的符号链接。
+
+在部署环境设置下列变量，替换示例域名、路径与监听地址。
+
+```dotenv
+TLS_HOST=docs.lab.example
+TLS_CERT_DIR=/srv/teaminfo/tls
+LAN_BIND_IP=127.0.0.1
+```
+
+```bash
+docker compose -f compose.yaml -f compose.https.yaml config -q
+docker compose -f compose.yaml -f compose.https.yaml --profile maintenance up -d --build --wait
+docker compose -f compose.yaml -f compose.https.yaml exec -T web python manage.py check --deploy --fail-level WARNING
+docker compose -f compose.yaml -f compose.https.yaml exec -T nginx nginx -t
+curl --fail https://docs.lab.example/health/
+```
+
+只发布 HTTPS 443，内部 80 供健康检查使用，不额外发布 8080。客户端直接使用 HTTPS 地址。初次验证可在环境中将 SECURE_HSTS_SECONDS 设为短周期，验证后按组织策略提高。启用 HSTS 后请保留有效 HTTPS 入口。后续更新都要指定两个 Compose 文件，可将 COMPOSE_FILE 设为 compose.yaml:compose.https.yaml。轮换证书后先检查 nginx -t，确认无误再执行 nginx -s reload。

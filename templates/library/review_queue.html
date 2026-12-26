@@ -4,18 +4,20 @@
 {% block content %}
 <div class="research">
   <header class="page-heading rd-line"><h1>{% if focus == "reviews" %}待我审阅{% else %}待指派审阅{% endif %} · {{ page.paginator.count }}</h1><a href="{% url 'workbench' %}">返回工作台</a></header>
+  <form method="get" class="rd-panel"><input type="hidden" name="focus" value="1"><input type="hidden" name="queue" value="{{ focus }}"><input type="hidden" name="due" value="{{ due }}">
+    <div class="rd-actions"><label>项目<select name="project"><option value="">全部项目</option>{% for group in projects %}<option value="{{ group.pk }}"{% if group.pk == project %} selected{% endif %}>{{ group.name }}</option>{% endfor %}</select></label><button class="button secondary">筛选项目</button></div></form>
   <nav class="rd-nav" aria-label="截止日期">
-    <a href="?focus=1&amp;queue={{ focus }}" {% if not due %}aria-current="true"{% endif %}>全部</a>
-    <a href="?focus=1&amp;queue={{ focus }}&amp;due=late" {% if due == 'late' %}aria-current="true"{% endif %}>已逾期</a>
-    <a href="?focus=1&amp;queue={{ focus }}&amp;due=today" {% if due == 'today' %}aria-current="true"{% endif %}>今天截止</a>
-    <a href="?focus=1&amp;queue={{ focus }}&amp;due=none" {% if due == 'none' %}aria-current="true"{% endif %}>无期限</a>
+    <a href="?focus=1&amp;queue={{ focus }}{% if project %}&amp;project={{ project }}{% endif %}" {% if not due %}aria-current="true"{% endif %}>全部</a>
+    <a href="?focus=1&amp;queue={{ focus }}{% if project %}&amp;project={{ project }}{% endif %}&amp;due=late" {% if due == 'late' %}aria-current="true"{% endif %}>已逾期</a>
+    <a href="?focus=1&amp;queue={{ focus }}{% if project %}&amp;project={{ project }}{% endif %}&amp;due=today" {% if due == 'today' %}aria-current="true"{% endif %}>今天截止</a>
+    <a href="?focus=1&amp;queue={{ focus }}{% if project %}&amp;project={{ project }}{% endif %}&amp;due=none" {% if due == 'none' %}aria-current="true"{% endif %}>无期限</a>
   </nav>
   <form class="rd-panel" action="{% url 'bulk_materials' %}" method="post">{% csrf_token %}
     <input type="hidden" name="next" value="{{ request.get_full_path }}">
     {% for item in page %}
-      <div class="rd-line rd-item">
+      <div class="rd-line rd-item" id="review-{{ item.pk }}" tabindex="-1">
         {% if focus == 'unassigned_reviews' %}<input type="checkbox" name="materials" value="{{ item.pk }}" aria-label="选择 {{ item.title }}">{% endif %}
-        <a class="rd-title" href="{% url 'material_detail' item.pk %}">{{ item.title }}</a>
+        <a class="rd-title" href="{% url 'material_detail' item.pk %}?{{ params }}">{{ item.title }}</a>
         <span>{{ item.uploaded_by|display_name }} · {% if item.due_date < today %}已逾期 · {% endif %}{{ item.due_date|date:"Y-m-d"|default:"无期限" }}</span>
         <a href="{% url 'research_record' item.pk %}#review">复审答复</a>
       </div>

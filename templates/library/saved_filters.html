@@ -16,6 +16,8 @@
               <span class="tag">{{ sf.scope_label }}</span>
             </div>
             <small class="muted tabular">更新于 <time datetime="{{ sf.updated_at|date:'c' }}">{{ sf.updated_at|date:'Y-m-d H:i' }}</time></small>
+            {% if sf.subscription %}<small class="muted">最近成功 · {{ sf.subscription.last_success|date:"Y-m-d H:i"|default:"尚未运行" }} ·
+            {% if sf.subscription.failed_at %}上次检查失败，下轮维护重试{% elif sf.subscription.backlog %}上轮待补齐 {{ sf.subscription.backlog }} 条，下轮维护继续{% else %}下次检查 · {{ sf.subscription.next_run|date:"Y-m-d H:i" }}{% endif %}</small>{% endif %}
             <code class="saved-filter-query">{{ sf.query_string }}</code>
           </div>
           <div class="saved-filter-manage-actions">

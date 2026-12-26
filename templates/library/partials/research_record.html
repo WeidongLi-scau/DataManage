@@ -7,8 +7,10 @@
   </div>
   <a href="{% url 'upload' %}{% if material.folder_id %}?folder={{ material.folder_id }}{% endif %}">补交资料</a>
 </div>
+{% if material.current_version_id %}<div class="rd-line"><strong>已核对 {{ complete }}/{{ rows|length }}</strong>
+{% if material.missing_label %}<a href="#delivery">下一步 · 核对{{ material.missing_label }}</a>{% elif material.version_changed %}<a href="#delivery">版本已变 · 重新核对</a>{% else %}必交项齐全{% endif %}</div>{% endif %}
 {% if not material.current_version_id %}
-  <section class="rd-panel"><h2>尚未关联附件</h2><p>请先添加附件，再进行交付核对、复审或导读。</p><a href="{% url 'material_detail' material.pk %}">查看书目与版本</a></section>
+  <section class="rd-panel" id="delivery"><h2>尚未关联附件</h2><p>请先添加附件，再进行交付核对、复审或导读。</p><a href="{% url 'material_detail' material.pk %}">查看书目与版本</a></section>
 {% else %}
 <nav class="rd-actions" aria-label="资料协作任务">
   <a class="button sm secondary" href="#delivery">交付 {{ complete }}/{{ rows|length }}</a>

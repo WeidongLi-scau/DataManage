@@ -808,6 +808,10 @@ def material_lifecycle_transition(request, material_id):
                 }
             )
         messages.success(request, f"资料生命周期状态已更新为「{updated.get_lifecycle_status_display()}」。")
+        if request.GET.get("focus") == "1" and request.POST.get("review_position"):
+            from library.services.review_queue import advance
+
+            return advance(request, material.pk)
         return redirect("material_detail", material_id=material.pk)
     except BulkOrganizeConflictError:
         latest_material = get_object_or_404(

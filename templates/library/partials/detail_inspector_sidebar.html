@@ -366,8 +366,8 @@
     <div class="inspector-group-body">
     <section class="detail-section detail-section-first detail-governance-section">
       {% if can_edit %}
-        <form method="post" action="{% url 'material_lifecycle_transition' material.pk %}" class="lifecycle-form" data-lifecycle-form>
-          {% csrf_token %}
+        <form method="post" action="{% url 'material_lifecycle_transition' material.pk %}{% if review_nav %}?{{ review_nav.params }}{% endif %}" class="lifecycle-form" {% if not review_nav %}data-lifecycle-form{% endif %}>
+          {% csrf_token %}{% if review_nav %}<input type="hidden" name="review_position" value="{{ review_nav.position }}"><p class="muted">保存成功后继续审阅下一项。</p>{% endif %}
           <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
           <div class="alert error" role="alert" data-lifecycle-conflict-alert{% if not lifecycle_conflict %} hidden{% endif %}>
             <span>该资料刚被其他成员更新，请确认后再覆盖生命周期状态。</span>
@@ -418,8 +418,8 @@
       {% if can_edit %}
         <details class="quick-edit-details"{% if review_conflict or review_error %} open{% endif %}>
           <summary>设置审阅人 / 截止日期</summary>
-          <form method="post" action="{% url 'material_detail' material.pk %}" class="quick-edit-form">
-            {% csrf_token %}
+          <form method="post" action="{% url 'material_detail' material.pk %}{% if review_nav %}?{{ review_nav.params }}{% endif %}" class="quick-edit-form">
+            {% csrf_token %}{% if review_nav %}<input type="hidden" name="review_position" value="{{ review_nav.position }}"><p class="muted">保存成功后继续审阅下一项。</p>{% endif %}
             <input type="hidden" name="action" value="review_metadata">
             <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}" data-expected-token-input>
             {% if review_conflict or review_error %}
