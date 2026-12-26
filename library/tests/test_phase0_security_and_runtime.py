@@ -1385,6 +1385,9 @@ class Phase0SentinelAndSecurityTests(TestCase):
         CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "p0-5-rl"}},
     )
     def test_p0_5_pat_rate_limit_no_double_count_and_403_405_throttling(self):
+        # All requests in each group must fall in the same fixed rate-limit window.
+        clock = self.enterContext(patch("library.api.auth.time"))
+        clock.time.return_value = 1_700_000_000.0
         user = _create_user("p0_5_rl_user")
         group = ArchiveGroup.objects.create(name="P0-5 RL Group", is_active=True)
         group.members.add(user)
