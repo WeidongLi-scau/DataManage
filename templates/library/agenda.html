@@ -1,0 +1,108 @@
+{% extends 'library/base.html' %}{% load static library_extras %}
+{% block title %}我的日程 · 我的工作台 · 组内资料库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/agenda.css' %}">{% endblock %}
+{% block content %}
+<div class="agenda">
+  <header class="ag-between">
+    <div>
+      <a class="ag-line ag-back" href="{% url 'workbench' %}">{% ui_icon 'i-arrow-left' %} 我的工作台</a>
+      <div class="ag-line"><h1>我的日程</h1><time class="ag-note" datetime="{{ today|date:'Y-m-d' }}">{{ today|date:"Y 年 n 月 j 日" }}</time></div>
+    </div>
+    {% if dated %}
+      <div class="ag-line">
+        <a class="button secondary" href="{% querystring page=None export='ics' %}" download aria-describedby="agenda-export">{% ui_icon 'i-calendar' %} 导出日历</a>
+        <span class="ag-note" id="agenda-export">{{ dated }} 项有截止日期{% if undated %}，跳过 {{ undated }} 项{% endif %}</span>
+      </div>
+    {% endif %}
+  </header>
+  <form class="ag-filter" method="get" role="search" aria-label="筛选个人日程">
+    {% if source %}<input type="hidden" name="source" value="{{ source }}">{% endif %}
+    {% if due %}<input type="hidden" name="due" value="{{ due }}">{% endif %}
+    <label><span class="sr-only">搜索事项</span><input type="search" name="q" value="{{ query }}" placeholder="搜索任务、组会主题或资料标题" maxlength="120"></label>
+    <label><span class="sr-only">所属项目</span><select name="project" data-native-select="true">
+      <option value="">全部项目</option>
+      {% for p in projects %}<option value="{{ p.pk }}"{% if p == project %} selected{% endif %}>{{ p.name }}</option>{% endfor %}
+    </select></label>
+    <div class="ag-line">
+      <button class="button primary" type="submit">筛选</button>
+      {% if filtered %}<a class="button ghost" href="{% url 'my_agenda' %}">重置</a>{% endif %}
+    </div>
+  </form>
+
+  <nav class="ag-dates" aria-label="按截止日期筛选">
+    {% for filter in deadlines %}
+    <a class="ag-{{ filter.key }}" href="{% url 'my_agenda' %}{% if filter.key == 'all' %}{% querystring due=None page=None %}{% else %}{% querystring due=filter.key page=None %}{% endif %}"{% if filter.selected %} aria-current="true"{% endif %}>
+      <span>{{ filter.label }}</span><strong>{{ filter.count }}</strong>
+    </a>
+    {% endfor %}
+  </nav>
+
+  <section class="ag-sheet" aria-label="日程清单">
+    <nav class="ag-types" aria-label="按来源筛选">
+      <a href="{% url 'my_agenda' %}{% querystring source=None page=None %}"{% if not source %} aria-current="true"{% endif %}>全部来源 <span>{{ all_sources }}</span></a>
+      {% for filter in sources %}
+        <a href="{% querystring source=filter.key page=None %}"{% if source == filter.key %} aria-current="true"{% endif %}>{{ filter.label }} <span>{{ filter.count }}</span></a>
+      {% endfor %}
+    </nav>
+    {% if page %}
+      <div class="ag-between ag-caption ag-note">
+        <span>共 {{ page.paginator.count }} 项 · 按截止日期排列{% if page.has_other_pages %} · 本页 {{ page.start_index }}–{{ page.end_index }}{% endif %}</span>
+        {% if due == 'soon' %}<span>明天至第 7 天</span>{% endif %}
+      </div>
+      {% regroup page by agenda_date as batches %}
+      {% for batch in batches %}
+        <section class="ag-day{% if batch.grouper and batch.grouper < today %} ag-overdue{% elif batch.grouper == today %} ag-current{% endif %}">
+          <h2>
+            {% if batch.grouper %}
+              <time datetime="{{ batch.grouper|date:'Y-m-d' }}">{% if batch.grouper.year != today.year %}{{ batch.grouper|date:"Y 年 " }}{% endif %}{{ batch.grouper|date:"n 月 j 日" }}</time>
+              <span>
+                {% if batch.grouper < today %}逾期 {{ batch.list.0.late_days }} 天{% elif batch.grouper == today %}今天截止{% elif batch.list.0.days == 1 %}明天截止{% else %}{{ batch.grouper|date:"l" }}{% endif %}
+              </span>
+            {% else %}无截止日期{% endif %}
+          </h2>
+          <ul>
+            {% for row in batch.list %}
+              <li>
+                <span class="ag-type ag-{{ row.source }}">
+                  {% if row.source == 'task' %}{% ui_icon 'i-list' %}{% elif row.source == 'meeting' %}{% ui_icon 'i-calendar' %}{% else %}{% ui_icon 'i-book' %}{% endif %}
+                  {{ row.label }}
+                </span>
+                <div class="ag-item">
+                  <a href="{{ row.url }}">{{ row.title }}</a>
+                  {% if row.project_names %}<span class="ag-note">{{ row.project_names|join:" · " }}</span>{% endif %}
+                </div>
+                {% if row.blocked %}<strong class="ag-state ag-blocked">前置未完成</strong>
+                {% elif row.doing %}<span class="ag-state">进行中</span>{% endif %}
+              </li>
+            {% endfor %}
+          </ul>
+        </section>
+      {% endfor %}
+    {% else %}
+      <div class="empty-state">
+        {% if filtered %}
+          <h2>没有符合筛选条件的待办</h2>
+          <a href="{% url 'my_agenda' %}">查看全部日程</a>
+        {% else %}
+          <h2>暂无待办</h2>
+          <p>分配给你的项目任务、组会任务和待审阅资料会显示在这里。</p>
+          <a href="{% url 'project_portfolio' %}">查看项目总览</a>
+        {% endif %}
+      </div>
+    {% endif %}
+    {% if page.has_other_pages %}
+    <nav class="ag-line ag-pages" aria-label="日程翻页">
+      {% if page.has_previous %}<a class="button secondary" href="{% querystring page=page.previous_page_number %}">上一页</a>{% endif %}
+      <span>{{ page.number }} / {{ page.paginator.num_pages }}</span>
+      {% if page.has_next %}<a class="button secondary" href="{% querystring page=page.next_page_number %}">下一页</a>{% endif %}
+    </nav>
+    {% endif %}
+  </section>
+  {% if page %}
+  <p class="ag-note">
+    {% if dated %}导出包含当前筛选下所有分页中有截止日期的待办。日历仅显示类别、截止日期和站内链接，导入后不会自动同步。
+    {% else %}这些审阅还没有截止日期，暂时无法导出日历。{% endif %}
+  </p>
+  {% endif %}
+</div>
+{% endblock %}

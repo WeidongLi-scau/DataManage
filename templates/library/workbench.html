@@ -7,10 +7,11 @@
 {% url 'suggested_metadata_queue' as wb_queue_url %}
 {% url 'home' as wb_home_url %}
 {% url 'project_dashboard' as wb_dashboard_url %}
+{% url 'my_agenda' as wb_agenda_url %}
 {% if workbench_is_all_empty %}
-  {% include 'library/partials/page_header.html' with header_title="我的工作台" header_ghost_url=wb_dashboard_url header_ghost_label="项目驾驶舱" %}
+  {% include 'library/partials/page_header.html' with header_title="我的工作台" header_secondary2_url=wb_agenda_url header_secondary2_label="我的日程" header_ghost_url=wb_dashboard_url header_ghost_label="项目驾驶舱" %}
 {% else %}
-  {% include 'library/partials/page_header.html' with header_title="我的工作台" header_primary_url=wb_upload_url header_primary_label="上传新资料" header_secondary_url=wb_queue_url header_secondary_label="待核对建议元数据" header_ghost_url=wb_dashboard_url header_ghost_label="项目驾驶舱" header_ghost2_url=wb_home_url header_ghost2_label="进入资料检索" %}
+  {% include 'library/partials/page_header.html' with header_title="我的工作台" header_primary_url=wb_upload_url header_primary_label="上传新资料" header_secondary_url=wb_queue_url header_secondary_label="待核对建议元数据" header_secondary2_url=wb_agenda_url header_secondary2_label="我的日程" header_ghost_url=wb_dashboard_url header_ghost_label="项目驾驶舱" header_ghost2_url=wb_home_url header_ghost2_label="进入资料检索" %}
 {% endif %}
 
 {% if workbench_is_all_empty %}
@@ -176,7 +177,7 @@
   {% if plan_tasks %}
     <article class="workbench-card" id="wb-plan" aria-labelledby="wb-plan-heading">
       <div class="workbench-card-head"><h2 id="wb-plan-heading">项目任务 · {{ plan_tasks.0.total }}</h2>
-        <a class="table-action" href="{% url 'project_portfolio' %}">项目总览</a></div>
+        <a class="table-action" href="{{ wb_agenda_url }}?source=task">我的全部项目任务</a></div>
       <ul class="workbench-list">{% for task in plan_tasks %}
         <li class="workbench-item">
           <a class="workbench-item-title" href="{% url 'project_plan' task.group_id %}?task={{ task.pk }}">{{ task.title }}</a>

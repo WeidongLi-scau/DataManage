@@ -49,7 +49,7 @@
         <span>项目任务 <b>{{ mine.tasks }}</b></span>
         <span>组会任务 <b>{{ mine.meetings }}</b></span>
         <span>待审阅 <b>{{ mine.reviews }}</b></span>
-        <a href="{% url 'workbench' %}">我的工作台 {% ui_icon 'i-chevron-right' %}</a>
+        <a href="{% url 'my_agenda' %}">查看个人全部日程 {% ui_icon 'i-chevron-right' %}</a>
       </div>
       <p class="pf-note">任务和里程碑仅计未完成且未取消的事项。逾期含任务、里程碑和待审阅资料。近期到期为今天至 7 天后。</p>
     </section>

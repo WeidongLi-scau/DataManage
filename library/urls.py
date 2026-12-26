@@ -2,6 +2,7 @@ from django.urls import path
 
 from . import views
 from .views import files, notes, publications_match, reading_progress, research, stats, suggested_metadata
+from .views.agenda import my_agenda
 from .views.auth import (
     account_onboarding_dismiss,
     account_security,
@@ -139,6 +140,7 @@ urlpatterns = [
     path("export/search/", export_search_results, name="export_search"),
     path("workspace/starred/", views.workspace_starred, name="workspace_starred"),
     path("workbench/dispatch/", review_dispatch, name="review_dispatch"),
+    path("workbench/agenda/", my_agenda, name="my_agenda"),
     path("workbench/", workbench, name="workbench"),
     path("notifications/", notification_list, name="notifications"),
     path("notifications/<int:pk>/read/", notification_mark_read, name="notification_mark_read"),
