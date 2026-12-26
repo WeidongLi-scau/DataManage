@@ -833,8 +833,12 @@ class ResearchDeskTests(TestCase):
         self.assertEqual(response.context["meeting_count"], 21)
         self.assertEqual(len(response.context["meeting_tasks"]), 5)
         page = self.client.get("/research/meetings/?status=mine&tasks_page=2")
-        self.assertContains(page, "action-20")
-        self.assertNotContains(page, "action-10")
+        tasks = page.context["tasks_page"]
+        self.assertEqual((tasks.number, tasks.paginator.count), (2, 21))
+        self.assertEqual([task.description for task in tasks], ["action-20"])
+        # Row IDs such as action-108 can share a prefix with a task description.
+        self.assertContains(page, ">action-20</a>", count=1)
+        self.assertNotContains(page, ">action-10</a>")
 
     def test_queue_neighbor_window(self):
         from django.db import connection
