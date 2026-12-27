@@ -122,26 +122,45 @@ def _assignments(user, group, queue, member):
     tasks = queue.endswith("_tasks")
     if tasks:
         qs = _tasks(user, group, mine=not manage).filter(closed_at=None)
-        owner = "assignee_id"
+        owner = "assignee"
     else:
         qs = _materials(user, group).filter(
             lifecycle_status=Material.LifecycleStatus.IN_REVIEW, assigned_reviewer__isnull=False
         )
-        owner = "assigned_reviewer_id"
+        owner = "assigned_reviewer"
     if queue in OUTSIDE:
         if not manage:
             raise Http404
-        return OUTSIDE[queue], qs.exclude(**{owner + "__in": list(people)})
+        outside = qs.exclude(**{owner + "__in": list(people)})
+        # Only people with visible, open work in this queue. Leave this lazy:
+        # resolving a signed return needs the filtered rows, never the menu.
+        choices = (
+            outside.values(
+                person_id=F(owner + "_id"),
+                first_name=F(owner + "__first_name"),
+                last_name=F(owner + "__last_name"),
+                username=F(owner + "__username"),
+            )
+            .annotate(total=Count("pk"))
+            .order_by("username")
+        )
+        if member:
+            person_id = parse_ascii_int(member, min_value=1)
+            if not person_id:
+                raise Http404
+            outside = outside.filter(**{owner: person_id})
+        return OUTSIDE[queue], outside.annotate(person_id=F(owner + "_id")), choices
     person = people.get(parse_ascii_int(member, min_value=1))
     if not person:
         raise Http404
-    return f"{display_name(person)} · {PERSONAL[queue]}", qs.filter(**{owner: person.pk})
+    return f"{display_name(person)} · {PERSONAL[queue]}", qs.filter(**{owner: person.pk}), None
 
 
 def drilldown(user, group, today, queue, member, query):
     """Resolve just one queue. Never compute unrelated panels for a paginated request."""
     filters = _material_filters(user, today)
     tasks = _task_filters(today)
+    choices = None
     if queue in filters:
         label, condition = filters[queue]
         qs = _materials(user, group).filter(condition)
@@ -153,7 +172,7 @@ def drilldown(user, group, today, queue, member, query):
     elif queue in DELIVERY:
         label, qs = DELIVERY[queue], delivery_queue(user, group, queue, query=query)
     elif queue in PERSONAL or queue in OUTSIDE:
-        label, qs = _assignments(user, group, queue, member)
+        label, qs, choices = _assignments(user, group, queue, member)
     else:
         raise Http404
     if qs.model is Material:
@@ -169,6 +188,7 @@ def drilldown(user, group, today, queue, member, query):
             order.insert(0, F("due_date").asc(nulls_last=True))
         return dict(
             heading=label,
+            outside_people=choices,
             results=qs.order_by(*order),
             record_anchor="delivery" if queue in DELIVERY else "experiments" if queue == "experiments" else "",
         )
@@ -177,4 +197,4 @@ def drilldown(user, group, today, queue, member, query):
     qs = (
         qs.select_related(None).select_related("meeting").only("description", "deadline", "closed_at", "meeting__title")
     )
-    return dict(heading=label, results=qs.order_by("deadline", "pk"), is_tasks=True)
+    return dict(heading=label, results=qs.order_by("deadline", "pk"), is_tasks=True, outside_people=choices)

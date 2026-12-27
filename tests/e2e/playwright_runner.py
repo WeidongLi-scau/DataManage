@@ -324,6 +324,7 @@ async function handleAxeBatch(browser, req) {
 
     let currentErrors = [];
     let externalRequests = [];
+    const stylesheets = new Map();
     page.on("pageerror", (err) => {
       currentErrors.push(`pageerror: ${err && (err.message || String(err))}`);
     });
@@ -331,6 +332,29 @@ async function handleAxeBatch(browser, req) {
       if (!isAllowedOrigin(r.url(), baseOrigin)) {
         externalRequests.push(r.url());
       }
+      if (r.resourceType() === "stylesheet") {
+        const url = new URL(r.url());
+        if (url.origin !== baseOrigin) return;
+        // Only log public CSS asset paths, never query parameters or private URLs.
+        const asset = /^\/static\/library\/css\/[\w.-]+\.css$/.test(url.pathname);
+        stylesheets.set(r, asset ? url.pathname : "[redacted]");
+      }
+    });
+    function reportStylesheetError(request, reason) {
+      const path = stylesheets.get(request);
+      if (!path) return;
+      // A blocked HTTP error response can also emit requestfailed.
+      stylesheets.delete(request);
+      currentErrors.push(`stylesheet: ${reason} ${path}`);
+    }
+    page.on("requestfailed", (r) => {
+      if (!stylesheets.has(r)) return;
+      const code = r.failure()?.errorText;
+      const detail = /^net::ERR_[A-Z0-9_]{1,64}$/.test(code) ? ` (${code})` : "";
+      reportStylesheetError(r, `request failed${detail}`);
+    });
+    page.on("response", (response) => {
+      if (response.status() >= 400) reportStylesheetError(response.request(), `HTTP ${response.status()}`);
     });
 
     try {
@@ -349,6 +373,7 @@ async function handleAxeBatch(browser, req) {
       for (const routeSpec of req.routes || []) {
         currentErrors = [];
         externalRequests = [];
+        stylesheets.clear();
         const routePath = typeof routeSpec === "string" ? routeSpec : routeSpec.path;
         const label = (typeof routeSpec === "object" && routeSpec.label) || routePath;
         const targetUrl = new URL(routePath, baseUrl).toString();

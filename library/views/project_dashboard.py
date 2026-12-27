@@ -123,22 +123,42 @@ def project_dashboard(request):
     context = dict(projects=projects, group=group, now=now, today=today, through=today + timedelta(days=7), queue=queue)
     if "export" in params and (params["export"] != "csv" or queue or "project" not in params):
         raise Http404
-    if ("member" in params and queue not in PERSONAL) or (queue and "project" not in params):
+    assignments = queue in PERSONAL or queue in OUTSIDE
+    if ("member" in params and not assignments) or (queue and "project" not in params):
         raise Http404
     if group:
         if queue:
             member = params.get("member")
+            if queue in OUTSIDE:
+                if len(params.getlist("member")) > 1:
+                    raise Http404
+                if member:
+                    member = parse_ascii_int(member, min_value=1)
+                    if not member:
+                        raise Http404
             query = strip_nul(params.get("q", "")).strip()[:120]
             details = drilldown(user, group, today, queue, member, query)
-            page = Paginator(details.pop("results"), PAGE_SIZE).get_page(params.get("page"))
+            results = details.pop("results")
+            if queue in OUTSIDE:
+                # A concurrent reassignment may remove the selected account.
+                # Never render a missing option as an implicit switch to all.
+                people = {row["person_id"]: row for row in details["outside_people"]}
+                missing = bool(member and member not in people)
+                if missing:
+                    results = results.none()
+                context.update(outside=True, outside_empty=missing)
+            page = Paginator(results, PAGE_SIZE).get_page(params.get("page"))
             attach_returns(page, user, group, queue, member, query)
+            if queue in OUTSIDE:
+                for item in page:
+                    item.responsible = people.get(item.person_id)
             context.update(
                 **details,
                 page=page,
                 member=member,
                 query=query,
                 can_manage=can_manage_group_membership(user, group),
-                assignments=queue in PERSONAL or queue in OUTSIDE,
+                assignments=assignments,
             )
         else:
             data = overview(user, group, today)

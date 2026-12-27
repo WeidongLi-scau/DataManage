@@ -136,6 +136,7 @@
   .pd-help summary { cursor: pointer; color: var(--accent-ink); font-weight: var(--fw-medium); padding-block: var(--space-2); }
   .pd-help p + p { margin-block-start: var(--space-1); }
   .pd-search input { flex: 1 1 8rem; inline-size: 15rem; }
+  .pd-search select { flex: 1 1 14rem; inline-size: 14rem; max-inline-size: 100%; }
   .pd-item { border-block-start: 1px solid var(--border); padding-block: var(--space-3); }
   .pd-item > div { flex: 1 1 30rem; }
   .pd-item div a { color: var(--text); font-size: var(--fs-14); font-weight: var(--fw-strong); }

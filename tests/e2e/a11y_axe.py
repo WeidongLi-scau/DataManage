@@ -16,6 +16,7 @@ from collections.abc import Iterable, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
+import re
 import sys
 import threading
 from typing import Any
@@ -833,6 +834,13 @@ def run_axe_sync(
 _SMOKE_STRICT_CSP = "default-src 'self'; script-src 'self' 'nonce-smoke'; style-src 'self';"
 
 _SMOKE_PAGES: dict[str, bytes] = {
+    "/broken-stylesheets": (
+        b'<!doctype html><html lang="en"><head><title>Missing styles</title>'
+        b'<link rel="stylesheet" href="/static/library/css/app.0123456789ab.css?private=query">'
+        b'<link rel="stylesheet" href="/static/library/css/blocked.css">'
+        b'<link rel="stylesheet" href="/private/synthetic.css">'
+        b"</head><body><main><h1>Missing styles</h1></main></body></html>"
+    ),
     "/ok": (
         b'<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
         b"<title>Strict CSP Smoke OK</title></head>"
@@ -857,6 +865,16 @@ _SMOKE_PAGES: dict[str, bytes] = {
 
 class _SmokeCspHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
+        if self.path == "/private/synthetic.css":
+            # End the connection without an HTTP response.
+            self.close_connection = True
+            return
+        if self.path.startswith("/static/library/css/app."):
+            # Unlike a nosniff HTML error page, CSS exposes the HTTP status to Chromium.
+            self.send_response(404)
+            self.send_header("Content-Type", "text/css")
+            self.end_headers()
+            return
         body = _SMOKE_PAGES.get(self.path)
         if body is None:
             not_found_body = (
@@ -924,6 +942,7 @@ def _run_smoke() -> int:
         csp_reports = run_axe_audit_batch(
             base_url=smoke_base,
             routes=[
+                {"path": "/broken-stylesheets", "label": "synthetic-stylesheets"},
                 {"path": "/ok", "label": "synthetic-ok"},
                 {"path": "/bad", "label": "synthetic-bad"},
                 {"path": "/missing-404", "label": "synthetic-404-unexpected"},
@@ -932,7 +951,22 @@ def _run_smoke() -> int:
             contexts=[{"viewport": (1280, 800), "colorScheme": "light", "forcedColors": "none", "label": "smoke-csp"}],
             bypass_csp=False,
         )
-        ok_report, bad_report, unexp_404_report, exp_404_report = csp_reports
+        css_report, ok_report, bad_report, unexp_404_report, exp_404_report = csp_reports
+        errors = css_report["errors"]
+        failed = r"stylesheet: request failed \(net::ERR_[A-Z0-9_]{1,64}\) "
+        if (
+            css_report["httpStatus"] != 200
+            or len(errors) != 3
+            or "stylesheet: HTTP 404 /static/library/css/app.0123456789ab.css" not in errors
+            or not any(re.fullmatch(failed + r"\[redacted\]", error) for error in errors)
+            or not any(
+                error == "stylesheet: HTTP 404 /static/library/css/blocked.css"
+                or re.fullmatch(failed + r"/static/library/css/blocked\.css", error)
+                for error in errors
+            )
+        ):
+            raise AssertionError(f"Expected three sanitized stylesheet diagnostics, got {errors!r}")
+        print("      Same-origin stylesheet diagnostics verified for HTTP 404, nosniff and a dropped connection")
         if ok_report["axeVersion"] != "4.14.1":
             raise AssertionError(f"Expected axe-core 4.14.1, got {ok_report['axeVersion']!r}")
         if ok_report.get("httpStatus") != 200 or exp_404_report.get("httpStatus") != 404:

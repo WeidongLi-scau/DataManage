@@ -96,17 +96,14 @@
                   {% if membership.project_tasks %}
                     <a href="{{ plan_url }}?view=responsibilities&amp;scope=all&amp;owner={{ membership.user_id }}"><span class="sr-only">核查 {{ membership.user|display_name }} 的</span>项目任务 {{ membership.project_tasks }} 项</a>
                   {% endif %}
-                  {% if membership.on_roster %}
+                  {% if membership.meeting_tasks or membership.reviews %}
+                    {% if not membership.on_roster %}<span>已计入名单外</span>{% endif %}
                     {% if membership.meeting_tasks %}
-                      <a href="{{ dashboard }}?project={{ group.pk }}&amp;queue=person_tasks&amp;member={{ membership.user_id }}"><span class="sr-only">核查 {{ membership.user|display_name }} 的</span>组会任务 {{ membership.meeting_tasks }} 项</a>
+                      <a href="{{ dashboard }}?project={{ group.pk }}&amp;queue={% if membership.on_roster %}person{% else %}outside{% endif %}_tasks&amp;member={{ membership.user_id }}"><span class="sr-only">核查 {{ membership.user|display_name }} 的</span>组会任务 {{ membership.meeting_tasks }} 项</a>
                     {% endif %}
                     {% if membership.reviews %}
-                      <a href="{{ dashboard }}?project={{ group.pk }}&amp;queue=person_reviews&amp;member={{ membership.user_id }}"><span class="sr-only">核查 {{ membership.user|display_name }} 的</span>待审资料 {{ membership.reviews }} 份</a>
+                      <a href="{{ dashboard }}?project={{ group.pk }}&amp;queue={% if membership.on_roster %}person{% else %}outside{% endif %}_reviews&amp;member={{ membership.user_id }}"><span class="sr-only">核查 {{ membership.user|display_name }} 的</span>待审资料 {{ membership.reviews }} 份</a>
                     {% endif %}
-                  {% elif membership.meeting_tasks or membership.reviews %}
-                    <span>已计入名单外</span>
-                    {% if membership.meeting_tasks %}<span>组会任务 {{ membership.meeting_tasks }} 项</span>{% endif %}
-                    {% if membership.reviews %}<span>待审资料 {{ membership.reviews }} 份</span>{% endif %}
                   {% endif %}
                   {% if not membership.project_tasks and not membership.meeting_tasks and not membership.reviews %}
                     <span class="muted">暂无待办</span>

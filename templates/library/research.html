@@ -50,8 +50,8 @@
           <p>{{ meeting.questions|linebreaksbr }}</p>
           {% if meeting.closed_at %}<h4>讨论结论</h4><p>{{ meeting.conclusion|linebreaksbr }}</p><p>后续行动 · {{ meeting.follow_up }}</p>
             {% for task in meeting.tasks.all %}
-              <div class="rd-item" id="task-{{ task.pk }}">
-                <p>{{ task.description }} · {{ task.assignee|display_name }} · {{ task.deadline|date:"Y-m-d" }}</p>
+              <div class="rd-item" id="task-{{ task.pk }}" tabindex="-1">
+                <p>{% if dashboard_back %}任务 #{{ task.pk }} · {% endif %}{{ task.description }} · {{ task.assignee|display_name }} · {{ task.deadline|date:"Y-m-d" }}</p>
                 {% if task.closed_at %}{% if task.cancelled %}已取消{% else %}已完成{% endif %}
                 {% else %}
                   {% if meeting.people %}{% include "library/partials/meeting_task_form.html" %}{% endif %}

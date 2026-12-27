@@ -105,12 +105,14 @@ def project_plan(request, group_id):
                 return redirect(f"{request.path}?view=targets&year={year}")
             item = apply_action(request, group)
             if reassign:
-                messages.success(request, f"已改派项目任务 #{item.pk}，任务进度和依赖保持不变。")
+                notice = f"已改派项目任务 #{item.pk}，任务进度和依赖保持不变。"
                 filters = params.copy()
                 owner = parse_ascii_int(params.get("owner"), min_value=1)
                 if owner and not active_tasks(group).filter(assignee_id=owner).exists():
                     filters.pop("owner")
                     filters.pop("page", None)
+                    notice += "该负责人在本项目已无未完成任务，已清除负责人筛选。"
+                messages.success(request, notice)
                 return redirect(f"{request.path}?{filters.urlencode()}")
             messages.success(request, "项目计划已更新。")
             if request.POST.get("action") == "save":

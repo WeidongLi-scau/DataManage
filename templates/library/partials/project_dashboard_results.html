@@ -9,29 +9,42 @@
   </div>
   <div class="pd-between">
     <h2 id="results-heading">{{ heading }}</h2>
+    {% if not outside_empty %}
     <form method="get" class="pd-search">
       <input type="hidden" name="project" value="{{ group.pk }}">
       <input type="hidden" name="queue" value="{{ queue }}">
-      {% if member %}<input type="hidden" name="member" value="{{ member }}">{% endif %}
+      {% if outside %}
+        <select name="member" aria-label="责任人" data-native-select="true">
+          <option value="">全部名单外人员</option>
+          {% for person in outside_people %}
+            <option value="{{ person.person_id }}"{% if member == person.person_id %} selected{% endif %}>{{ person|display_name }} · @{{ person.username }} · {{ person.total }} {% if is_tasks %}项{% else %}份{% endif %}</option>
+          {% endfor %}
+        </select>
+      {% elif member %}<input type="hidden" name="member" value="{{ member }}">{% endif %}
       <input type="search" name="q" maxlength="120" aria-label="搜索当前明细" placeholder="{% if is_tasks %}任务内容或组会主题{% else %}搜索资料标题{% endif %}" value="{{ query }}">
       <button class="button secondary">搜索</button>
-      {% if query %}<a href="{% querystring q=None page=None %}">清除</a>{% endif %}
+      {% if query %}<a href="{% querystring q=None page=None %}">{% if outside %}清除关键词{% else %}清除{% endif %}</a>{% endif %}
     </form>
+    {% endif %}
   </div>
+  {% if outside_empty %}
+    <p>该责任人已无可见的名单外{% if is_tasks %}组会任务{% else %}审阅{% endif %}。如成员资格有变，请回到总览核对负载。</p>
+    <div class="pd-line"><a class="button secondary" href="?project={{ group.pk }}&amp;queue={{ queue }}">查看全部名单外{% if is_tasks %}组会任务{% else %}审阅{% endif %}</a></div>
+  {% else %}
   <ol class="pd-list" start="{{ page.start_index }}">
     {% for item in page %}
     <li class="pd-item" id="pd-item-{{ item.pk }}" tabindex="-1">
       {% if is_tasks %}
         <div>
           <a href="{% url 'research_meetings' %}?meeting={{ item.meeting_id }}&amp;dashboard={{ item.dashboard_token|urlencode }}#task-{{ item.pk }}">{{ item.description }}</a>
-          <p class="pd-note">{{ item.meeting.title }}</p>
+          <p class="pd-note">{% if item.responsible %}任务 #{{ item.pk }} · 责任人 {{ item.responsible|display_name }} · @{{ item.responsible.username }} · {% endif %}{{ item.meeting.title }}</p>
         </div>
         {% if item.closed_at %}<span class="pd-ok">已完成 · {{ item.closed_at|date:"Y-m-d" }}</span>
         {% else %}{% include "library/partials/project_dashboard_due.html" with due=item.deadline %}{% endif %}
       {% else %}
         <div>
           <a href="{% url 'material_detail' item.pk %}?dashboard={{ item.dashboard_token|urlencode }}">{{ item.title }}</a>
-          <p class="pd-note">{{ item.get_record_type_display }} · {{ item.get_lifecycle_status_display }} · {{ item.updated_at|date:"Y-m-d" }} 更新</p>
+          <p class="pd-note">{% if item.responsible %}审阅人 {{ item.responsible|display_name }} · @{{ item.responsible.username }} · {% endif %}{{ item.get_record_type_display }} · {{ item.get_lifecycle_status_display }} · {{ item.updated_at|date:"Y-m-d" }} 更新</p>
         </div>
         {% if record_anchor %}
           <a href="{% url 'research_record' item.pk %}?dashboard={{ item.dashboard_token|urlencode }}#{{ record_anchor }}">{% if queue == 'unchecked' %}首次核对{% elif queue == 'gap' %}查看缺项{% elif queue == 'recheck' %}复核补交{% elif record_anchor == 'delivery' %}交付核对{% else %}实验复验{% endif %}</a>
@@ -42,6 +55,7 @@
     </li>
     {% empty %}<li class="pd-note">没有符合条件的{% if is_tasks %}任务{% else %}资料{% endif %}。</li>{% endfor %}
   </ol>
+  {% endif %}
   {% if page.has_other_pages %}
   <nav class="pd-line" aria-label="明细翻页">
     {% if page.has_previous %}<a class="button secondary" href="{% querystring page=page.previous_page_number %}">上一页</a>{% endif %}

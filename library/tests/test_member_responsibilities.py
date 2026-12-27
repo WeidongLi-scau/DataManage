@@ -133,6 +133,9 @@ class MemberResponsibilityTests(TestCase):
             page = self.client.get(self.members)
             self.assertContains(page, "项目任务 1 项、组会任务 1 项、待审资料 1 份")
             self.check_queues(page, outside=True)
+            for kind in ("tasks", "reviews"):
+                url = f"{self.dashboard}&queue=outside_{kind}&member={self.student.pk}"
+                self.assertContains(page, f'href="{url.replace("&", "&amp;")}"')
         self.client.force_login(self.student)
         self.assertEqual(self.client.get(self.members).status_code, 404)
 

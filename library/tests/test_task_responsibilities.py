@@ -130,7 +130,10 @@ class TaskResponsibilityTests(TestCase):
 
         self.client.force_login(self.lead)
         self.group.members.remove(self.owner)
-        check(self.client.get(self.handover), outside, personal)
+        departed = self.client.get(self.handover)
+        check(departed, outside, personal)
+        self.assertContains(departed, f"@{self.owner.username}")
+        check(departed, [f"{target}&member={self.owner.pk}" for target in outside], personal)
         for target in personal:
             self.assertEqual(self.client.get(target).status_code, 404)
         GroupMembership.objects.create(user=self.owner, group=self.group, role="viewer")
@@ -150,7 +153,9 @@ class TaskResponsibilityTests(TestCase):
         self.assertNotContains(page, "另一项目")
         self.assertFalse(ResearchHandover.objects.exists())
         self.assertEqual(self.client.get(self.queue).context["page"].paginator.count, 0)
-        self.assertRedirects(self.reassign(url + "&page=1"), self.queue + "&scope=all")
+        result = self.reassign(url + "&page=1")
+        self.assertRedirects(result, self.queue + "&scope=all", fetch_redirect_response=False)
+        self.assertContains(self.client.get(result.url), "已清除负责人筛选")
 
     def test_role_changes_leave_tasks_open_and_reassignable(self):
         sync_group_membership_from_m2ms(self.group)

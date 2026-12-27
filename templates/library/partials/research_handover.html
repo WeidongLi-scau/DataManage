@@ -25,28 +25,22 @@
   <div class="rd-line"><h2>交接记录{% if group %} · {{ group }}{% endif %}</h2>{% if group %}<a href="{% url 'research_handover' %}">全部记录</a>{% endif %}</div>
   {% for t in page %}
   <article class="rd-item">
-    <div class="rd-line"><h3>{{ t.group }} · {{ t.owner|display_name }} → {{ t.recipient|display_name }}</h3><span class="badge-neutral">{{ t.get_state_display }}</span></div>
+    <div class="rd-line"><h3>{{ t.group }} · {{ t.owner|display_name }}{% if t.can_manage and not t.owner_on_roster %} · @{{ t.owner.username }}{% endif %} → {{ t.recipient|display_name }}</h3><span class="badge-neutral">{{ t.get_state_display }}</span></div>
     <p>发起人 {{ t.manager|display_name }} · {{ t.created_at|date:"Y-m-d H:i" }} {% if t.accepted_at %}· 接收确认 {{ t.accepted_at|date:"Y-m-d H:i" }}{% endif %}</p>
     <div class="rd-actions">
       <span>原成员在本项目的可见待办</span>
-      {% if t.can_manage and t.owner_on_roster and t.reviews %}
-        <a class="button sm secondary" href="{{ dashboard }}?project={{ t.group_id }}&amp;queue=person_reviews&amp;member={{ t.owner_id }}">{{ t.reviews }} 条待审任务</a>
+      {% if t.can_manage and t.reviews %}
+        <a class="button sm secondary" href="{{ dashboard }}?project={{ t.group_id }}&amp;queue={% if t.owner_on_roster %}person{% else %}outside{% endif %}_reviews&amp;member={{ t.owner_id }}">{{ t.reviews }} 条待审任务</a>
       {% else %}<span>{{ t.reviews }} 条待审任务</span>{% endif %}
-      {% if t.can_manage and t.owner_on_roster and t.tasks %}
-        <a class="button sm secondary" href="{{ dashboard }}?project={{ t.group_id }}&amp;queue=person_tasks&amp;member={{ t.owner_id }}">{{ t.tasks }} 条未完成组会任务</a>
+      {% if t.can_manage and t.tasks %}
+        <a class="button sm secondary" href="{{ dashboard }}?project={{ t.group_id }}&amp;queue={% if t.owner_on_roster %}person{% else %}outside{% endif %}_tasks&amp;member={{ t.owner_id }}">{{ t.tasks }} 条未完成组会任务</a>
       {% else %}<span>{{ t.tasks }} 条未完成组会任务</span>{% endif %}
       {% if t.can_manage %}
         {% if t.project_tasks %}<a class="button sm secondary" href="{% url 'project_plan' t.group_id %}?view=responsibilities&amp;scope=all&amp;owner={{ t.owner_id }}">{{ t.project_tasks }} 条未完成项目任务</a>{% else %}<span>0 条未完成项目任务</span>{% endif %}
       {% endif %}
     </div>
     {% if t.can_manage and not t.owner_on_roster %}
-      {% if t.tasks or t.reviews %}
-        <div class="rd-actions">
-          <span>原成员已不在负载名单中</span>
-          {% if t.reviews %}<a class="button sm secondary" href="{{ dashboard }}?project={{ t.group_id }}&amp;queue=outside_reviews">查看全部名单外审阅</a>{% endif %}
-          {% if t.tasks %}<a class="button sm secondary" href="{{ dashboard }}?project={{ t.group_id }}&amp;queue=outside_tasks">查看全部名单外组会任务</a>{% endif %}
-        </div>
-      {% endif %}
+      {% if t.tasks or t.reviews %}<p class="muted">原成员已不在负载名单中。点上方数量可单独核查该账号。</p>{% endif %}
     {% endif %}
     {% if t.tasks or t.reviews or t.project_tasks %}<p class="muted">请单独改派。{% if t.tasks %}组会任务请联系组织人或导读人。{% endif %}{% if t.reviews %}审阅人由有编辑权限的成员在资料详情中调整。{% endif %}</p>{% endif %}
     {% if t.items %}<p>缺附件 {{ t.missing }} 份 · 交接不补齐附件，请单独核查。</p><details><summary>核对 {{ t.items|length }} 份资料</summary>
