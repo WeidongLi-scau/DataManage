@@ -1,6 +1,14 @@
 # 部署与运维指南
 
-本文档面向负责搭建、升级、监控与备份 DataManage（TeamInfo）的运维人员与管理员。
+本文适用于维护团队站点的管理员。只想在电脑上试用，请按[本机启动步骤](../../README.md#快速开始)操作。
+
+| 当前任务 | 阅读顺序 | 完成标志 |
+| --- | --- | --- |
+| 新建站点 | 第 1、2 节准备主机，按第 3、4 节配置和启动。对外提供服务前看第 5 或第 9 节 | 服务健康、能登录、能打开手册，已确认备份可恢复 |
+| 维护已有站点 | 第 6 节检查健康、队列与维护任务，第 7 节检查备份 | 关键依赖正常、备份可读、恢复演练数据一致 |
+| 升级应用 | 第 7 节先备份，再查第 8、9 节的迁移与回退条件 | 应用与静态资源版本一致，已有记录和附件可读 |
+
+以下命令从项目根目录执行。示例使用默认的 Compose 文件和存储路径。已有部署请沿用现场的项目名、配置文件组合、数据目录和启用的服务。**不要用示例覆盖运行中的配置，也不要删除数据卷。**
 
 ## 1. 环境要求与镜像构建
 
@@ -15,7 +23,7 @@
 
 ### 国内网络构建镜像源参数（可选）
 
-`Dockerfile` 默认使用官方 Debian 源（`APT_MIRROR=""`）与 PyPI 源（`PIP_INDEX_URL="https://pypi.org/simple"`），便于 CI 及海外主机直接构建。国内环境可通过构建参数或在 `.env` 中指定镜像源（注意 `APT_MIRROR` 仅传域名，不含协议与 `/debian` 路径；其中 `web` 阶段仅使用 `PIP_INDEX_URL`，`worker` 阶段同时使用 `APT_MIRROR` 与 `PIP_INDEX_URL`）：
+`Dockerfile` 默认使用官方 Debian 源（`APT_MIRROR=""`）与 PyPI 源（`PIP_INDEX_URL="https://pypi.org/simple"`），便于 CI 及海外主机直接构建。国内环境可通过构建参数或在 `.env` 中指定镜像源（注意 `APT_MIRROR` 仅传域名，不含协议与 `/debian` 路径；两个镜像共享的 `base` 阶段使用这两项参数，`worker` 阶段还会使用 `APT_MIRROR` 安装文档处理工具）：
 
 ```bash
 docker compose build \
@@ -35,17 +43,17 @@ docker compose build \
 └── backup-status/ # scripts/backup.sh 写入的 status.json（由 web 与 maintenance 以 :ro 挂载展示）
 ```
 
-首次部署前先初始化目录并赋予容器文件属主权限；在多用户共享宿主机上，还应收紧 `files/` 的 POSIX ACL（移除 `other` 全部权限，仅向 `web`/`worker` UID `10001` 授予 `rwX`、向 Nginx UID `101` 授予 `rX` 以保障 `X-Accel-Redirect` 转流），防止普通本地 Linux 账户绕过应用层 ACL 直接读取存储对象：
+仅在**新建的空目录**中执行以下初始化。先安装提供 `setfacl` 的 `acl` 软件包，核对镜像中的应用 UID 为 10001、Nginx UID 为 101。若自定义了 `HOST_DATA_ROOT`，同步修改下面的路径。
 
 ```bash
-sudo mkdir -p /srv/teaminfo/data/{postgres,meilisearch,files}
-sudo chown -R 10001:10001 /srv/teaminfo/data/files
-sudo setfacl -R -m u:10001:rwX,u:101:rX,o::--- /srv/teaminfo/data/files
-sudo find /srv/teaminfo/data/files -type d -exec setfacl -m d:u:10001:rwX,d:u:101:rX,d:o::--- {} +
-sudo chmod -R o-rwx /srv/teaminfo/data/files
+sudo mkdir -p /srv/teaminfo/data/{postgres,meilisearch,files,backup-status}
+sudo chown 10001:10001 /srv/teaminfo/data/files
+sudo chmod 700 /srv/teaminfo/data/files
+sudo setfacl -m u:101:rx,d:u::rwx,d:u:101:rx,d:g::---,d:o::--- /srv/teaminfo/data/files
+sudo getfacl /srv/teaminfo/data/files
 ```
 
-> **注意**：版本升级或重建容器时，切勿删除 `HOST_DATA_ROOT` 下的数据目录。
+确认应用用户可读写，Nginx 可读取和遍历目录，其他本机用户没有访问权。备份任务还需能读取文件并写入 `backup-status/`。升级或迁移已有目录时，先检查历史文件和子目录的所有者、访问控制列表与磁盘空间，不要递归覆盖权限。数据库目录和附件目录要一同保留。
 
 ## 3. 环境变量参考（唯一权威清单）
 
@@ -66,6 +74,7 @@ sudo chmod -R o-rwx /srv/teaminfo/data/files
 | `TRUSTED_PROXY_CIDRS` | `""`（Compose 默认 `127.0.0.1/32,10.250.10.0/24`） | 允许从 `X-Forwarded-For` 提取客户端真实 IP 的可信代理网段（`compose.yaml` 默认收窄为本机与 `backend` 子网，不再包含宽泛 `172.16.0.0/12`） |
 | `DATABASE_NAME` / `DATABASE_USER` / `DATABASE_PORT` | `teaminfo` / `teaminfo` / `5432` | PostgreSQL 数据库名、用户名与端口 |
 | `DATABASE_PASSWORD` | *（必填）* | PostgreSQL 数据库密码 |
+| `REDIS_PASSWORD` | 模板含占位值 | 为队列与缓存 Redis 设置独立于数据库的随机密码。更新时须同步协调 Redis 与所有应用容器。 |
 | `MEILI_MASTER_KEY` | *（必填）* | Meilisearch 主密钥 |
 | `MEILI_INDEX` / `MEILI_MAX_TOTAL_HITS` | `teaminfo_documents` / `50000` | Meilisearch 索引名称与单次最大命中上限 |
 | `MEILI_REQUIRED_FOR_READY` | `0` | 设为 `1` 时 `/health/ready` 要求 Meilisearch 必须健康 |
@@ -150,20 +159,41 @@ sudo chmod -R o-rwx /srv/teaminfo/data/files
 
 ## 4. 首次生产上线
 
-```bash
-cp .env.example .env
-chmod 600 .env
-# 编辑 .env，设置强随机 DJANGO_SECRET_KEY、DATABASE_PASSWORD、MEILI_MASTER_KEY、LAN_BIND_IP 与 DJANGO_ALLOWED_HOSTS
+### 创建配置并核对访问地址
 
-docker compose up -d --build
-# 若需允许 web / worker / maintenance 访问内网 OIDC / LDAP / SMTP / Webhook / OCR / ClamAV：
-# docker compose -f compose.yaml -f compose.egress.yaml up -d --build
+以下示例仅在文件不存在时复制模板。已有 `.env` 时先检查其来源和权限。
+
+```bash
+(umask 077 && test ! -e .env && cp .env.example .env)
+```
+
+1. 在受控终端用密码管理器或 `openssl rand -hex 32` 分别生成四个不同的值，填入 `DJANGO_SECRET_KEY`、`DATABASE_PASSWORD`、`REDIS_PASSWORD` 和 `MEILI_MASTER_KEY`。删除模板占位值，保持 `DJANGO_DEBUG=0`。凭据只保存在受保护的位置。
+2. 先在主机上验收时，使用 `LAN_BIND_IP=127.0.0.1` 和 `DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1`。内网直连时绑定主机实际内网 IP，并把客户端访问的 IP 或域名加入允许列表，保留本机健康检查所需的地址。核对防火墙和网段。
+3. 采用 HTTPS 网关时先读第 5 节，直接在 Nginx 配置证书时见第 9 节。HTTP 无传输加密，请勿在不可信网络提交密码、令牌或资料。
+
+### 启动与检查
+
+```bash
+docker compose config -q
+docker compose up -d --build --wait
 docker compose ps
+docker compose exec -T web python manage.py migrate --check
+curl -fsS http://127.0.0.1:8080/health/ready
+```
+
+上面使用默认本机 HTTP 地址。修改过绑定地址或启用 TLS 后请换成实际地址。Web 启动时会执行迁移、配置搜索和收集静态资源。默认启动七个服务。若检查失败，先查看 `docker compose logs --tail 80 web worker`，检查密钥、目录权限、端口和数据库状态。日志可能含内部信息，请脱敏后分享。
+
+如需出站访问，按第 1 节叠加 `compose.egress.yaml`。周期维护默认关闭，确认保留策略后按第 6 节演练并启用 `--profile maintenance`，此时共有八个服务。避免同一任务同时由宿主机与容器重复调度。
+
+### 建立首个账号
+
+```bash
 docker compose exec web python manage.py bootstrap_admin
 ```
 
-- 浏览器访问 `http://<LAN_BIND_IP>:8080`，首次登录后按提示修改初始密码。
-- 日常账号、项目组、专题合集、分类、期刊与审计管理统一在 **`/manage/`** 完成；`/admin/` 仅作底层 Django Admin 维护入口。
+按提示两次输入管理员密码。命令创建 `admin` 和「公共资料」组。重复执行保留既有管理员密码，并会重新启用已停用的公开组。普通账号占用 `admin` 时请先处理该账号。
+
+用刚设置的密码登录，打开「项目资料」和「使用手册」。日常管理使用 `/manage/`，底层 Django 维护入口为 `/admin/`。给成员开户和交付一次性密码见[管理员手册](../guide/06-admin-and-faq.md)。开放团队使用前，验证 HTTPS、备份、恢复和普通成员的访问范围。
 
 ## 5. 配置 HTTPS 反向代理（`ENABLE_HTTPS=1`）
 
@@ -258,31 +288,45 @@ docker compose exec web python manage.py bootstrap_admin
   - PostgreSQL Compose 模式备份与恢复通过命令级作用域环境变量 `PGPASSWORD="$DATABASE_PASSWORD" docker compose ... exec -T -e PGPASSWORD ...` 透传密码（不在父 Shell 中 `export PGPASSWORD`，也不在命令行参数传 `-e PGPASSWORD="$DATABASE_PASSWORD"`，避免通过进程命令行 `ps` 泄露）。
   - `restore.sh` 与 `restore-check.sh` 共享 [`scripts/_archive_verify.sh`](../../scripts/_archive_verify.sh)，同时完整兼容 `format=1`（`files.tar.gz`）、`format=2`（`files.tar`）与 `format=3`（直接 `files/`），在解压前强制通过 `tar -tv[z]f` 拦截符号链接、硬链接、设备节点、FIFO、`..` 与反斜杠路径，并验证 `SHA256SUMS` 完整覆盖 `metadata.txt`、数据库载荷及媒体归档；`restore.sh` 支持 `--decrypt auto|age|gpg|none`、`--identity`、`--stage-dir`（默认复用目标 `files/` 父目录避免跨分区 `/tmp` 爆盘）与 `--reindex`，正式恢复时同步停用 `web`/`worker`/`maintenance`/`nginx`、在 Postgres 恢复前自动留存 pre-restore dump、清理陈旧 Redis 队列/缓存、解包媒体归档强制附加 `--no-same-owner --no-same-permissions`，并在替换现有 `files/` 目录前移至 `.pre-restore-*`（由 `EXIT` 陷阱追踪 `PRE_RESTORE_MEDIA` 自动回滚）。
 
-### PostgreSQL + Docker Compose / 直连模式
+### 第一步，按数据库类型创建备份
+
+在受保护的目录中运行，确保有空间容纳归档和演练副本。默认保留历史备份。确定保留策略后才设置 `--keep-count N`，该选项会删除超出数量的旧归档。
+
+**PostgreSQL / Compose** 使用 `pg_dump -Fc` 并打包附件。直连数据库时核对连接参数，按需加 `--pg-direct`。
 
 ```bash
-# 创建备份（读取 .env，默认 format=3，执行 pg_dump -Fc 并流式打包 HOST_DATA_ROOT/files；直连库可加 --pg-direct）
-bash scripts/backup.sh --mode postgres --env-file .env --output-dir ./backups --keep-count 7
-
-# 非破坏性校验归档完整性与安全性
-bash scripts/restore-check.sh --archive ./backups/teaminfo-backup-postgres-<timestamp>.tar.gz --env-file .env
-bash scripts/restore.sh --mode postgres --archive ./backups/teaminfo-backup-postgres-<timestamp>.tar.gz --env-file .env --dry-run
-
-# 正式恢复（停用 web/worker/maintenance/nginx、留存 pre-restore dump、单事务恢复、清理 Redis 陈旧键值；加 --reindex 自动等待 web 健康并重建 Meilisearch）
-bash scripts/restore.sh --mode postgres --archive ./backups/teaminfo-backup-postgres-<timestamp>.tar.gz --env-file .env --yes --reindex
+bash scripts/backup.sh --mode postgres --env-file .env --output-dir ./backups
 ```
 
-### 本地 SQLite 模式
+**本地 SQLite** 需要安装 `sqlite3`。脚本在开启 WAL 时也会创建一致快照并检查完整性。
 
 ```bash
-# 通过 sqlite3 .timeout 15000 + .backup 生成 WAL 安全快照并校验 integrity_check
-bash scripts/backup.sh --mode sqlite --env-file .env.local --output-dir ./backups --keep-count 7
-
-# 恢复（替换前自动保留 .pre-restore-* 备份；可选 --stage-dir 指定同文件系统暂存目录）
-bash scripts/restore.sh --mode sqlite --archive ./backups/teaminfo-backup-sqlite-<timestamp>.tar.gz --env-file .env.local --yes
+bash scripts/backup.sh --mode sqlite --env-file .env.local --output-dir ./backups
 ```
 
-> **说明**：Redis（临时队列）与 Meilisearch（可由 `rebuild_search_index` 重建）不纳入备份范围；PostgreSQL 数据库与 `files/` 目录共同构成完整事实源。
+### 第二步，核验归档与恢复条件
+
+复制输出中 `Backup created` 后的完整路径。以下示例使用 PostgreSQL。SQLite 用户将前两行改为 `mode=sqlite` 和 `config=.env.local`。归档与配置必须对应同一套部署。
+
+```bash
+mode=postgres
+config=.env
+read -r -p '输入要核验的归档路径 ' archive
+(
+  set -e
+  test -s "$archive"
+  bash scripts/restore-check.sh --mode "$mode" --archive "$archive" --env-file "$config"
+  bash scripts/restore.sh --mode "$mode" --archive "$archive" --env-file "$config" --dry-run
+)
+```
+
+两条校验命令都应成功退出。预演检查归档和载荷，实际可恢复性还要在隔离的空实例验证。使用独立的数据库、配置和数据根目录，避免连接生产服务。核对关键表的记录数、版本、文件摘要和可读性。
+
+### 第三步，仅在确需替换目标数据时正式恢复
+
+**正式恢复会覆盖目标数据库和文件。** 先停写，另存现状和备份后的增量，核对目标主机、数据库名、数据目录、归档路径和上一步结果。确认可以中断服务后，在已核对的 `restore.sh` 命令中把 `--dry-run` 改成 `--yes`。PostgreSQL 的 Compose 部署可再加 `--reindex` 重建搜索索引。确认数据库、附件、队列、索引和服务健康后再开放访问。
+
+数据库和 `files/` 共同构成完整资料。Redis 的临时队列与可重建的 Meilisearch 索引不在归档内。密钥和环境配置应另行安全保管，确保恢复后仍能解密已有数据。
 
 ## 8. 科研协作版本升级
 
@@ -294,6 +338,8 @@ bash scripts/restore.sh --mode sqlite --archive ./backups/teaminfo-backup-sqlite
 ## 9. 协作任务与直接 HTTPS
 
 ### 数据库与应用
+
+已应用 `0035_delivery_candidate` 的站点可以先检查 `python manage.py migrate --plan`。若没有待执行项，按正常流程发布同一版本的 Web、Worker、维护服务和静态资源即可。站内手册随镜像发布，验收时打开 `/guide/` 搜索「回收站」，检查能否直接进入恢复步骤。较早版本按下文逐项核对迁移和回退限制。
 
 先备份并完成归档检查。在隔离副本运行迁移计划，确认迁移窗口内暂停写入。0032 添加组会任务和订阅进度字段。默认不重写段落表。可选加速仅适用于 PostgreSQL，在维护窗口执行 `python manage.py passage_rank_vector install`，运行 `python manage.py passage_rank_vector status` 确认 installed=True，再设置 `PASSAGE_RANK_VECTOR=1` 并重启所有应用服务。恢复副本后也要核对列是否存在。先关掉该设置并重启所有服务，再用 `python manage.py passage_rank_vector remove` 移除加速列。PostgreSQL 添加列会重写段落表并获取排他锁，需按实际库规模预留表重写、索引和 WAL 空间。升级前先在相近规模副本测量，不要在高峰时直接执行。先迁移，再发布新版 Web、Worker、维护服务和静态资源。回退应用先使用旧镜像，保留新表和字段；移除生成列不会立即释放全部空间。已写入的组会任务在回退 0032 时会被删除。运行维护服务可按第 6 节启用 maintenance 配置。
 

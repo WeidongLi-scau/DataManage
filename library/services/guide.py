@@ -67,7 +67,7 @@ GUIDE_CHAPTERS: tuple[GuideChapter, ...] = (
         filename="README.md",
         title="课题组资料库使用手册",
         short_title="使用手册总览",
-        summary="按日常使用场景选择阅读起点，快速了解项目组权限、多级目录、版本管理与访问令牌。",
+        summary="第一次使用可以从登录和收藏开始。也可以在这里搜操作步骤，用空格分开多个关键词。",
         audience="全体成员",
         step_label="总览",
         action_url_name="home",
@@ -78,7 +78,7 @@ GUIDE_CHAPTERS: tuple[GuideChapter, ...] = (
         filename="01-quick-start.md",
         title="一、新成员快速上手",
         short_title="新成员快速上手",
-        summary="完成首次登录改密与账户安全设置，熟悉主界面导航、主题快捷键及成员权限规则。",
+        summary="登录后修改密码，收藏第一份资料，了解自己能在哪些项目中查看、上传或修改文件。",
         audience="全体成员",
         step_label="01",
         action_url_name="personal_settings",
@@ -89,7 +89,7 @@ GUIDE_CHAPTERS: tuple[GuideChapter, ...] = (
         filename="02-search-and-browse.md",
         title="二、资料检索、在线预览与个人工作台",
         short_title="检索与在线预览",
-        summary="掌握全文与组合筛选、结果导出、常见格式在线阅读、资料关联与个人工作台用法。",
+        summary="用论文中的一句话找到原文页，保存常用筛选，回到工作台继续审阅。",
         audience="全体成员",
         step_label="02",
         action_url_name="home",
@@ -100,7 +100,7 @@ GUIDE_CHAPTERS: tuple[GuideChapter, ...] = (
         filename="03-upload-and-folders.md",
         title="三、资料上传、目录整理与版本控制",
         short_title="上传、目录与版本",
-        summary="掌握大文件分片续传、目录整理与模板、版本更新、外部分享及回收站恢复方法。",
+        summary="选择上传位置，跨目录整理文件，给已有资料更新版本，或从回收站找回误删文件。",
         audience="全体成员",
         step_label="03",
         action_url_name="upload",
@@ -111,7 +111,7 @@ GUIDE_CHAPTERS: tuple[GuideChapter, ...] = (
         filename="04-publications-and-collab.md",
         title="四、学术成果、引用导出与团队协作",
         short_title="成果、引用与协作",
-        summary="批量导入文献与论文全文、导出多种引文与年度成果汇编，完成批注讨论与专题整理。",
+        summary="导入 BibTeX、配对论文全文、导出引用，跟进组会任务并核对补交版本。",
         audience="全体成员",
         step_label="04",
         action_url_name="publications",
@@ -122,7 +122,7 @@ GUIDE_CHAPTERS: tuple[GuideChapter, ...] = (
         filename="05-agent-skills.md",
         title="五、AI 助手与 Skill 接入指南",
         short_title="AI 助手与 Skill",
-        summary="申请访问令牌、安装本地客户端并完成连通性检查，让 AI 助手安全读写课题组资料。",
+        summary="创建只读令牌，安装并自检。先试查一篇论文，再按需要开通上传或同步权限。",
         audience="AI 助手用户",
         step_label="05",
         action_url_name="agent_skill",
@@ -133,7 +133,7 @@ GUIDE_CHAPTERS: tuple[GuideChapter, ...] = (
         filename="06-admin-and-faq.md",
         title="六、负责人与管理员指南及常见问题",
         short_title="管理指南与排障",
-        summary="了解项目负责人与管理员的分工协作、系统状态与备份巡检，以及常见问题处理方式。",
+        summary="按账号核对离组待办，移交资料，排查登录、上传和预览问题。",
         audience="负责人 / 管理员",
         step_label="06",
         action_url_name="management_home",
@@ -533,7 +533,10 @@ def _build_guide_snippet(text: str, terms: list[str], window: int = 120) -> str:
     return mark_safe("".join(parts))
 
 
-def search_guide(query: str, *, limit: int = 24) -> list[GuideSearchHit]:
+GUIDE_SEARCH_LIMIT = 24
+
+
+def search_guide(query: str, *, limit: int = GUIDE_SEARCH_LIMIT) -> list[GuideSearchHit]:
     terms = [t.lower() for t in _WHITESPACE_RE.split(query.strip()) if t]
     if not terms:
         return []
@@ -545,12 +548,16 @@ def search_guide(query: str, *, limit: int = 24) -> list[GuideSearchHit]:
         except OSError:
             continue
 
-        chapter_haystack = f"{chapter.title} {chapter.summary}".lower()
         base_url = chapter_url(chapter.slug)
-        for sec in rendered.sections:
+        sections = rendered.sections
+        if not sections or sections[0].anchor:
+            sections = (GuideSearchSection("", rendered.title, ""), *sections)
+        for sec in sections:
+            # 章节摘要只能命中章首，不能把无关的小节也列为搜索结果。
+            body = sec.plain_text if sec.anchor else f"{chapter.summary} {sec.plain_text}"
             sec_title_lower = sec.title.lower()
-            sec_body_lower = sec.plain_text.lower()
-            combined = f"{chapter_haystack} {sec_title_lower} {sec_body_lower}"
+            sec_body_lower = body.lower()
+            combined = f"{sec_title_lower} {sec_body_lower}"
             if not all(term in combined for term in terms):
                 continue
 
@@ -558,15 +565,13 @@ def search_guide(query: str, *, limit: int = 24) -> list[GuideSearchHit]:
             for term in terms:
                 if term in sec_title_lower:
                     score += 8
-                if term in chapter_haystack:
-                    score += 4
                 if term in sec_body_lower:
                     score += 2
             if chapter.slug == "overview":
                 score = max(1, score - 1)
 
             target_url = f"{base_url}#{sec.anchor}" if sec.anchor else base_url
-            snippet_source = sec.plain_text or chapter.summary
+            snippet_source = body.strip() or sec.title
             hits.append(
                 GuideSearchHit(
                     chapter=chapter,

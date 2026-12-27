@@ -499,7 +499,11 @@ return { ok: true };
         # scan the unique query/skill guide routes here under canonical profile (PR vs --full-a11y).
         reports = audit_routes_matrix(
             base_url=self.server.base_url,
-            routes=["/guide/?q=BibTeX", "/guide/agent-skills/"],
+            routes=[
+                "/guide/?q=BibTeX",
+                "/guide/agent-skills/",
+                "/guide/?q=archive_2026_image_set_for_graduate_student_lab_calibration_2026_12_report.pdf",
+            ],
             credentials=(self.member.username, DEFAULT_E2E_PASSWORD),
             bypass_csp=False,
             test_case=self,

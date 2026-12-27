@@ -45,3 +45,13 @@ htmlcov/
 *.bak
 backups/
 outputs/
+
+# Browser runs, local packages and editor scratch files
+node_modules/
+playwright-report/
+test-results/
+*.tmp
+*.swp
+*.swo
+*~
+Thumbs.db

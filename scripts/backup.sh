@@ -450,7 +450,11 @@ else
   fi
 fi
 
-MEDIA_PARENT="$(dirname "$MEDIA_DIR")"
+# GNU tar resolves the second -C relative to the staging directory.
+MEDIA_PARENT="$(dirname -- "$MEDIA_DIR")"
+if [[ "$MEDIA_PARENT" != /* ]]; then
+  MEDIA_PARENT="$PWD/$MEDIA_PARENT"
+fi
 MEDIA_BASENAME="$(basename "$MEDIA_DIR")"
 TAR_EXCLUDES=(
   --anchored

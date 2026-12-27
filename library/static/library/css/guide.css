@@ -73,6 +73,7 @@
   }
 
   .guide-hero-main h1 {
+    overflow-wrap: anywhere;
     margin: 0;
     font-size: var(--fs-24);
     font-weight: var(--fw-strong);
@@ -359,6 +360,7 @@
   }
 
   .guide-empty-state h2 {
+    overflow-wrap: anywhere;
     margin: 0;
     font-size: var(--fs-16);
     color: var(--text);

@@ -2,6 +2,8 @@
 
 DataManage（TeamInfo）是面向课题组内网的服务端渲染（SSR）Django 5.2 LTS 单体应用，提供分级项目目录、内容寻址去重存储、多格式安全预览、中文全文检索、学术成果协同、站内使用手册以及面向 AI Agent 的分层规范接口。
 
+部署与升级请看[运维指南](deployment.md)。维护者可按任务跳转到[运行拓扑](#1-运行拓扑)、[代码职责](#2-代码目录与模块职责)、[权限与存储](#3-核心领域与存储不变量)、[AI 接口](#6-ai-agent-分层接入架构)或[科研协作](#8-科研协作与权限投影)。
+
 ## 1. 运行拓扑
 
 ### 生产拓扑（Docker Compose）
@@ -87,6 +89,12 @@ maintenance（按需启用 --profile maintenance，基于 target: web，支持 S
 - `scripts/`：宿主机运维与基准脚本（`_archive_verify.sh` 共享归档安全与清单校验、`backup.sh`、`restore.sh`、`restore-check.sh`、`verify_topology.sh`、`benchmark_scale.py`）。
 - `.github/workflows/ci.yml`：CI 门禁流水线，除静态检查、Django 单测与双模式 Playwright/axe-core E2E 外，执行 Agent Skill / CLI / `teaminfo_mcp.py` / `install.py` 校验及 SQLite + PostgreSQL 规模 SQL 预算回归基准（`benchmark_scale.py --assert-sql-budget`）。
 - `tests/`：黑盒 Playwright + 自托管 `axe-core` E2E 套件（`tests/e2e/`）与容器拓扑集成测试（`tests/integration/`）。
+
+### 手册渲染与搜索
+
+`library/views/guide.py` 校验登录状态并选择章节。`library/services/guide.py` 根据章名表读取同一份 Markdown，生成目录、重写相对链接、清理 HTML，再按文件时间和大小缓存。二、三级标题依次获得 `sec-N` 锚点。
+
+`/guide/?q=…` 仅搜索手册。空白分开的关键词必须全部出现在同一小节的标题和正文范围内。章节标题、摘要和开头说明共同对应章首。页面按相关性显示最多 24 条，多取一条判断是否需要提示缩小搜索范围。手册不查询项目内容，也不依赖 Meilisearch。
 
 ## 3. 核心领域与存储不变量
 

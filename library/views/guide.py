@@ -5,6 +5,7 @@ from django.urls import reverse
 
 from ..services.guide import (
     GUIDE_CHAPTERS,
+    GUIDE_SEARCH_LIMIT,
     chapter_url,
     get_adjacent_chapters,
     get_chapter_or_404,
@@ -23,10 +24,10 @@ def user_guide(request, slug=None):
 
     is_guide_home = chapter.slug == "overview"
     search_query = (request.GET.get("q") or "").strip()[:120]
-    search_hits = search_guide(search_query) if (is_guide_home and search_query) else []
+    search_hits = search_guide(search_query, limit=GUIDE_SEARCH_LIMIT + 1) if is_guide_home and search_query else []
 
     chapter_cards = []
-    if is_guide_home:
+    if is_guide_home and not search_query:
         for item in GUIDE_CHAPTERS:
             if item.slug == "overview":
                 continue
@@ -72,7 +73,8 @@ def user_guide(request, slug=None):
             "next_chapter": next_chapter,
             "is_guide_home": is_guide_home,
             "search_query": search_query,
-            "search_hits": search_hits,
+            "search_hits": search_hits[:GUIDE_SEARCH_LIMIT],
+            "has_more_hits": len(search_hits) > GUIDE_SEARCH_LIMIT,
             "action_url": action_url,
             "action_label": action_label,
         },

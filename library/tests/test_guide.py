@@ -1,6 +1,8 @@
 from pathlib import Path
 import re
 import tempfile
+from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from django.contrib.auth import get_user_model
 from django.http import Http404
@@ -11,6 +13,7 @@ from library.models import UserAccountState
 from library.services.guide import (
     GUIDE_CHAPTERS,
     GuideChapter,
+    chapter_url,
     get_chapter_or_404,
     render_guide_chapter,
     search_guide,
@@ -141,6 +144,46 @@ class LabGuideTests(TestCase):
         xss_html = xss_resp.content.decode("utf-8")
         self.assertNotIn("<script>alert(1)</script>", xss_html)
         self.assertIn("未找到", xss_html)
+
+    def test_search_matches_each_section_independently_and_reports_truncation(self):
+        chapter = GuideChapter("quick-start", "example.md", "操作说明", "操作", "找回删除的资料", "成员")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            folder = Path(tmp_dir) / "docs" / "guide"
+            folder.mkdir(parents=True)
+            (folder / "README.md").write_text("# 使用手册", encoding="utf-8")
+            (folder / chapter.filename).write_text(
+                "# 操作说明\n\n先登录。\n\n## 改密\n\n打开设置。\n\n"
+                + "".join(f"## 查看记录 {i}\n\n核对版本。\n\n" for i in range(25)),
+                encoding="utf-8",
+            )
+            with override_settings(BASE_DIR=Path(tmp_dir)), patch("library.services.guide.GUIDE_CHAPTERS", (chapter,)):
+                hits = search_guide("找回")
+                self.assertEqual([hit.url for hit in hits], [chapter_url(chapter.slug)])
+                self.assertIn('<mark class="guide-hl">找回</mark>', hits[0].snippet_html)
+                self.assertFalse(search_guide("删除 改密"))
+                self.assertFalse(search_guide("版本 设置"))
+                self.assertEqual(len(search_guide("记录 版本")), 24)
+                self.client.force_login(self.member)
+                response = self.client.get(reverse("user_guide"), {"q": "记录 版本"})
+                self.assertContains(response, "显示前 24 条")
+                self.assertContains(response, 'class="guide-hit-link"', count=24)
+                response = self.client.get(reverse("user_guide"), {"q": "改密"})
+                self.assertContains(response, "找到 1 条")
+
+    def test_guide_contents_and_section_links_resolve(self):
+        pages = {chapter_url(ch.slug): render_guide_chapter(ch) for ch in GUIDE_CHAPTERS}
+        for path, page in pages.items():
+            with self.subTest(path=path):
+                anchors = [item.anchor for item in page.toc]
+                self.assertEqual(anchors, [section.anchor for section in page.sections if section.anchor])
+                self.assertEqual(len(anchors), len(set(anchors)))
+                for href in re.findall(r'href="([^"]+)"', page.html):
+                    link = urlsplit(href)
+                    if link.scheme or (link.path and not link.path.startswith("/guide/")):
+                        continue
+                    target = pages[link.path or path]
+                    if link.fragment:
+                        self.assertIn(f'id="{link.fragment}"', target.html)
 
     def test_guide_renderer_sanitizes_untrusted_html(self):
         with tempfile.TemporaryDirectory() as tmp_dir:

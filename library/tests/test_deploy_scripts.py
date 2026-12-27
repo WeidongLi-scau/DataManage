@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 from django.test import SimpleTestCase
@@ -186,6 +187,40 @@ class BackupAutoDiscoveryTests(SimpleTestCase):
             self.assertEqual(proc.returncode, 0, msg=f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
             self.assertIn("[dry-run] mode=sqlite", proc.stdout)
             self.assertIn(f"[dry-run] sqlite_path={local_data / 'teaminfo.sqlite3'}", proc.stdout)
+
+    def test_sqlite_backup_with_relative_data_root_includes_file_contents(self):
+        if not shutil.which("sqlite3"):
+            self.skipTest("sqlite3 binary not installed")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paths = self._prepare_workspace(
+                root,
+                dotenv_local_text="DB_ENGINE=sqlite\nDATA_ROOT=local-data\nSQLITE_PATH=local-data/teaminfo.sqlite3\n",
+            )
+            proc = subprocess.run(
+                [
+                    "bash",
+                    str(BACKUP_SCRIPT),
+                    "--mode",
+                    "sqlite",
+                    "--env-file",
+                    ".env.local",
+                    "--output-dir",
+                    "./backups",
+                ],
+                cwd=root,
+                env=_clean_subprocess_env(paths["bin_dir"]),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            (archive,) = paths["backups"].glob("teaminfo-backup-sqlite-*.tar.gz")
+            with tarfile.open(archive) as bundle:
+                prefix = archive.name.removesuffix(".tar.gz")
+                with bundle.extractfile(f"{prefix}/files/objects/bb/bb01") as blob:
+                    self.assertEqual(blob.read(), b"sqlite-blob")
 
     def test_explicit_mode_sqlite_and_postgres_are_preserved(self):
         if not shutil.which("sqlite3"):

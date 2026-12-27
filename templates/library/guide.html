@@ -20,7 +20,13 @@
       <h1>{% if search_query %}手册检索：{{ search_query }}{% else %}{{ page_title }}{% endif %}</h1>
       <p class="guide-hero-summary">
         {% if search_query %}
-          共在全部章节中检索到 {{ search_hits|length }} 处相关小节，点击条目即可直达对应段落。
+          {% if has_more_hits %}
+            显示前 {{ search_hits|length }} 条结果。可以再加一个关键词，用空格分开。
+          {% elif search_hits %}
+            找到 {{ search_hits|length }} 条结果。选择标题可打开相应章节或小节。
+          {% else %}
+            试试页面上的按钮名称，或减少关键词。
+          {% endif %}
         {% else %}
           {{ current_chapter.summary }}
         {% endif %}
@@ -41,7 +47,7 @@
         <label for="guide-search-input" class="visually-hidden">搜索使用手册内容</label>
         <div class="guide-search-field">
           {% ui_icon 'i-search' 'icon guide-search-icon' %}
-          <input id="guide-search-input" type="search" name="q" value="{{ search_query }}" placeholder="搜索手册：检索、上传、BibTeX、令牌…" autocomplete="off">
+          <input id="guide-search-input" type="search" name="q" value="{{ search_query }}" placeholder="搜手册，如补交、回收站" autocomplete="off">
           <button type="submit" class="button sm primary">搜索</button>
           {% if search_query %}
             <a class="button sm ghost" href="{% url 'user_guide' %}">清除</a>
@@ -80,7 +86,7 @@
       {% else %}
         <div class="guide-empty-state">
           <h2>未找到与“{{ search_query }}”匹配的手册内容</h2>
-          <p>可以尝试更简短的关键词（例如“上传”、“预览”、“引用”、“令牌”、“权限”或“回收站”），或返回总览按章节浏览。</p>
+          <p>查找误删文件时，可以搜「回收站」。如果遇到登录或上传问题，请查看常见问题。</p>
           <div class="guide-empty-actions">
             <a class="button secondary" href="{% url 'user_guide' %}">返回手册总览</a>
             <a class="button ghost" href="{% url 'user_guide_chapter' 'admin-and-faq' %}">查看常见问题排查</a>
@@ -93,7 +99,7 @@
       <section class="guide-hub" aria-labelledby="guide-hub-heading">
         <div class="guide-hub-header">
           <h2 id="guide-hub-heading">按章节浏览</h2>
-          <span class="guide-hub-hint">建议首次使用按 01 → 02 顺序阅读，其余章节按需速查</span>
+          <span class="guide-hub-hint">查操作步骤用上方搜索框，查文件请到「资料检索」</span>
         </div>
         <ol class="guide-hub-grid">
           {% for card in chapter_cards %}
