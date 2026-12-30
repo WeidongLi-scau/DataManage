@@ -350,6 +350,22 @@ await helpers.gotoReady(page, `${payload.baseUrl}/`);
 // Open Command Palette via Ctrl+K
 await page.keyboard.press("Control+k");
 await page.waitForSelector("#command-palette[open]");
+const lookups = [];
+page.on("request", req => {
+  const url = new URL(req.url());
+  if (url.pathname === "/workspace/quick-search/" && url.searchParams.has("q")) {
+    lookups.push(url.searchParams.get("q"));
+  }
+});
+const palette = page.locator("#cmd-palette-input");
+await palette.dispatchEvent("compositionstart");
+await palette.fill("chuan");
+await page.waitForTimeout(260);
+if (lookups.length) throw new Error("Query sent before IME commit");
+await palette.fill("传感器");
+await palette.dispatchEvent("compositionend");
+await page.waitForTimeout(320);
+if (lookups.join() !== "传感器") throw new Error("Expected one lookup on IME commit");
 await page.keyboard.press("Escape");
 await page.waitForFunction(() => !document.querySelector("#command-palette")?.hasAttribute("open"));
 
@@ -402,6 +418,17 @@ if (await page.locator("details.upload-more-details:not([open]) > summary").coun
   await page.click("details.upload-more-details:not([open]) > summary");
 }
 const tagInput = page.locator("#id_tags");
+await tagInput.focus();
+await page.route("**/*suggest*/**", async route => {
+  await new Promise(resolve => setTimeout(resolve, 320));
+  await route.continue();
+});
+await tagInput.fill("rob");
+await page.waitForTimeout(205);
+await tagInput.blur();
+await page.waitForTimeout(500);
+if (await page.locator("#id_tags-suggest-list").isVisible()) throw new Error("Suggestions reopened after blur");
+await page.unroute("**/*suggest*/**");
 await tagInput.focus();
 await page.evaluate(() => {
   const el = document.querySelector("#id_tags");

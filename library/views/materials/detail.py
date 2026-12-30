@@ -16,6 +16,7 @@ from django.views.decorators.cache import never_cache
 from library.services.agenda_navigation import agenda_origin
 from library.services.dashboard_navigation import dashboard_back
 from library.services.project_files import files_back
+from library.services.result_navigation import clean_filters, result_back
 from library.services.review_queue import advance, navigation, review_detail
 
 from ...forms import VersionNotesForm
@@ -765,6 +766,7 @@ def _build_material_detail_context(
         "review_nav": review_nav,
         "dashboard_back": dashboard_back(request, material_id=material.pk),
         "files_back": files_back(request, material.pk),
+        "result_back": result_back(request, material),
         "is_review_overdue": is_review_overdue,
         "extra_metadata_rows": build_extra_metadata_display(material),
         "folder_path_map": folder_path_map,
@@ -780,6 +782,10 @@ def _build_material_detail_context(
         "lifecycle_conflict": lifecycle_conflict,
         "detail_query": detail_query,
         "initial_pdf_page": initial_pdf_page,
+        "preview_navigation": clean_filters(
+            request.GET,
+            ("origin", "layout", "results", "hit", "files", "dashboard", "agenda", "focus", "queue", "project", "due"),
+        ),
         "pdf_page_matches": pdf_page_matches,
         "has_page_chunks": has_page_chunks,
         "extraction_summary": extraction_summary,

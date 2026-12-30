@@ -47,7 +47,7 @@
     })();
   </script>
   <script src="{% static 'library/js/ui-controls.js' %}" defer></script>
-  <script src="{% static 'library/js/app-core.js' %}" defer></script>
+  <script src="{% static 'library/js/app-core.js' %}" data-poll-module="{% static 'library/js/status-polling.mjs' %}" defer></script>
   {% block extra_js %}{% endblock %}
 </head>
 <body>
@@ -78,6 +78,7 @@
             <button type="button" class="icon-button" data-sidebar-toggle data-js-only aria-label="折叠或展开侧边栏" aria-pressed="false" title="折叠或展开侧边栏">
               {% ui_icon 'i-sidebar' %}
             </button>
+            <a href="#workspace-nav-panel" class="button secondary nav-jump" data-no-js-only>导航</a>
             <div class="topbar-mobile-actions">
               <button type="button" class="icon-button" data-open-command-palette data-js-only aria-label="快速搜索与跳转" title="快速搜索与跳转">
                 {% ui_icon 'i-search' %}
@@ -90,7 +91,10 @@
         </div>
 
         {% if request.user.is_authenticated %}
-            <div class="workspace-nav-panel" id="workspace-nav-panel">
+            <div class="workspace-nav-panel" id="workspace-nav-panel" tabindex="-1">
+              {% if not is_forced_pw and url_name != 'first_password_change' %}
+                <a href="#main-content" class="button secondary nav-jump" data-no-js-only>收起导航，返回正文</a>
+              {% endif %}
               <div class="mobile-drawer-head" data-js-only>
                 <span class="mobile-drawer-title">工作区导航</span>
                 <button type="button" class="icon-button mobile-drawer-close" data-mobile-drawer-close aria-label="关闭导航菜单">
@@ -114,14 +118,10 @@
                   </div>
                   <nav class="main-nav" aria-label="主导航">
                     <div class="nav-group" role="group" aria-labelledby="nav-group-workspace">
-                      <div id="nav-group-workspace" class="nav-section-label">工作区</div>
+                      <div id="nav-group-workspace" class="nav-section-label">找资料</div>
                       <a href="{% url 'home' %}" {% if url_name == 'home' or url_name == 'saved_filters' or url_name == 'material_detail' or url_name == 'edit_material' or url_name == 'preview_material' or url_name == 'version_preview' or url_name == 'restore_version' or url_name == 'bulk_materials' %}aria-current="page"{% endif %} title="资料检索">
                         {% ui_icon 'i-search' 'icon icon-nav' %}
                         <span>资料检索</span>
-                      </a>
-                      <a href="{% url 'workbench' %}" {% if url_name == 'workbench' or url_name == 'my_agenda' or url_name == 'review_dispatch' %}aria-current="page"{% endif %} title="我的工作台">
-                        {% ui_icon 'i-workbench' 'icon icon-nav' %}
-                        <span>我的工作台</span>
                       </a>
                       <a href="{% url 'workspace_starred' %}" {% if url_name == 'workspace_starred' %}aria-current="page"{% endif %} title="我的星标">
                         {% ui_icon 'i-star' 'icon icon-nav' %}
@@ -131,33 +131,40 @@
                         {% ui_icon 'i-clock' 'icon icon-nav' %}
                         <span>最近动态</span>
                       </a>
-                      <a href="{% url 'projects' %}" {% if url_name == 'projects' or url_name == 'project_detail' or url_name == 'project_dashboard' or url_name == 'project_plan' or url_name == 'project_report' or url_name == 'project_portfolio' or url_name == 'project_files' or url_name == 'folder_root' or url_name == 'folder_browse' or url_name == 'move_materials' or url_name == 'batch_folders' or url_name == 'group_membership_manage' %}aria-current="page"{% endif %} title="项目资料">
-                        {% ui_icon 'i-folder' 'icon icon-nav' %}
-                        <span>项目资料</span>
+                      <a href="{% url 'collections_index' %}" {% if url_name == 'collections_index' or url_name == 'collection_detail' or url_name == 'manage_collections' or url_name == 'edit_collection' %}aria-current="page"{% endif %} title="合集与阅读清单">
+                        {% ui_icon 'i-bookmark' 'icon icon-nav' %}
+                        <span>合集与阅读清单</span>
                       </a>
                       <a href="{% url 'publications' %}" {% if url_name == 'publications' or url_name == 'publications_import_bib' or url_name == 'publications_match_pdfs' %}aria-current="page"{% endif %} title="已发表成果">
                         {% ui_icon 'i-book' 'icon icon-nav' %}
                         <span>已发表成果</span>
                       </a>
-                      <a href="{% url 'research_stats' %}" {% if url_name == 'research_stats' %}aria-current="page"{% endif %} title="科研统计">
-                        {% ui_icon 'i-bar-chart' 'icon icon-nav' %}
-                        <span>科研统计</span>
+                    </div>
+                    <div class="nav-group" role="group" aria-labelledby="nav-group-tasks">
+                      <div id="nav-group-tasks" class="nav-section-label">处理任务</div>
+                      <a href="{% url 'workbench' %}" {% if url_name == 'workbench' or url_name == 'my_agenda' or url_name == 'review_dispatch' %}aria-current="page"{% endif %} title="我的工作台">
+                        {% ui_icon 'i-workbench' 'icon icon-nav' %}
+                        <span>我的工作台</span>
                       </a>
+                      {% url 'notifications' as notifications_url %}
+                      {% include 'library/partials/notification_bell.html' with notifications_url=notifications_url unread_notification_count=unread_notification_count %}
                       <a href="{% url 'upload' %}" {% if url_name == 'upload' or url_name == 'upload_batch_detail' or url_name == 'my_upload_batches' %}aria-current="page"{% endif %} title="上传资料">
                         {% ui_icon 'i-upload' 'icon icon-nav' %}
                         <span>上传资料</span>
                       </a>
                     </div>
                     <div class="nav-group" role="group" aria-labelledby="nav-group-collab">
-                      <div id="nav-group-collab" class="nav-section-label">协作与工具</div>
+                      <div id="nav-group-collab" class="nav-section-label">项目协作与工具</div>
+                      <a href="{% url 'projects' %}" {% if url_name == 'projects' or url_name == 'project_detail' or url_name == 'project_dashboard' or url_name == 'project_plan' or url_name == 'project_report' or url_name == 'project_portfolio' or url_name == 'project_files' or url_name == 'folder_root' or url_name == 'folder_browse' or url_name == 'move_materials' or url_name == 'batch_folders' or url_name == 'group_membership_manage' %}aria-current="page"{% endif %} title="项目资料">
+                        {% ui_icon 'i-folder' 'icon icon-nav' %}
+                        <span>项目资料</span>
+                      </a>
                       <a href="{% url 'research_home' %}" {% if url_name|slice:":9" == "research_" and url_name != "research_stats" %}aria-current="page"{% endif %} title="科研协作">
                         {% ui_icon 'i-workbench' 'icon icon-nav' %}<span>科研协作</span>
                       </a>
-                      {% url 'notifications' as notifications_url %}
-                      {% include 'library/partials/notification_bell.html' with notifications_url=notifications_url unread_notification_count=unread_notification_count %}
-                      <a href="{% url 'collections_index' %}" {% if url_name == 'collections_index' or url_name == 'collection_detail' or url_name == 'manage_collections' or url_name == 'edit_collection' %}aria-current="page"{% endif %} title="合集与阅读清单">
-                        {% ui_icon 'i-bookmark' 'icon icon-nav' %}
-                        <span>合集与阅读清单</span>
+                      <a href="{% url 'research_stats' %}" {% if url_name == 'research_stats' %}aria-current="page"{% endif %} title="科研统计">
+                        {% ui_icon 'i-bar-chart' 'icon icon-nav' %}
+                        <span>科研统计</span>
                       </a>
                       <a href="{% url 'agent_skill' %}" {% if url_name == 'agent_skill' %}aria-current="page"{% endif %} title="Agent 与 Skill">
                         {% ui_icon 'i-terminal' 'icon icon-nav' %}

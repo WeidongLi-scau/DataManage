@@ -950,7 +950,7 @@ class PdfCloseReadingAndRecentTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertLessEqual(len(ctx), 15)
         self.assertContains(resp, "读至第 6 页 · 续读")
-        self.assertContains(resp, f"/materials/{mat_pdf.pk}/?page=6#sec-preview")
+        self.assertRegex(resp.content.decode(), rf"/materials/{mat_pdf.pk}/\?origin=[\w.:-]+&amp;page=6#sec-preview")
         self.assertContains(resp, "workbench-resume-badge")
         self.assertContains(resp, "library/js/workbench.js")
         self.assertNotContains(resp, "读至第 3 页 · 续读")

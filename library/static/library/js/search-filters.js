@@ -39,8 +39,8 @@
   if (mobileFilters) {
     if (typeof window.matchMedia === "function") {
       const mobileMq = window.matchMedia("(max-width: 48rem)");
-      if (mobileMq.matches && !mobileFilters.dataset.keepOpen) {
-        mobileFilters.open = false;
+      if (!mobileFilters.dataset.keepOpen) {
+        mobileFilters.open = !mobileMq.matches;
       }
       mobileFilters.querySelector("summary")?.addEventListener("click", () => {
         mobileFilters.dataset.userToggled = "1";
@@ -66,6 +66,14 @@
   const searchFormEl =
     document.getElementById?.("home-search-form") || document.querySelector?.("[data-saved-filter-source-form]") || null;
   const searchQueryInput = document.getElementById?.("search-query") || document.getElementById?.("pub-filter-q") || null;
+
+  // Keep the native GET form for no-script and keyboard submission.
+  searchFormEl?.addEventListener("formdata", (event) => {
+    const params = event.formData;
+    for (const key of new Set(params.keys())) {
+      if (params.getAll(key).every((value) => value === "")) params.delete(key);
+    }
+  });
 
   const ensurePassageHintEl = () => {
     let hintEl = document.querySelector("[data-passage-empty-hint]");
@@ -141,6 +149,15 @@
       const resolved = mode === "card" || mode === "cards" ? "cards" : "list";
       materialList.classList.toggle("is-cards", resolved === "cards");
       syncToggleUi(resolved);
+      // One SSR result set serves both layouts. Preserve the active view on every exit.
+      const layout = resolved === "cards" ? "card" : "list";
+      materialList.querySelectorAll?.("a[href*='?origin='], [data-detail-url]").forEach((link) => {
+        const attr = link.hasAttribute("data-detail-url") ? "data-detail-url" : "href";
+        const url = new URL(link.getAttribute(attr), window.location.href);
+        if (!url.searchParams.has("origin") || url.origin !== window.location.origin) return;
+        url.searchParams.set("layout", layout);
+        link.setAttribute(attr, url.pathname + url.search + url.hash);
+      });
       if (persist) {
         try {
           localStorage.setItem(VIEW_KEY, resolved);
@@ -286,11 +303,10 @@
       const cleaned = new URLSearchParams();
       SAVED_FILTER_KEYS.forEach((key) => {
         const values = source.getAll(key);
-        const raw = values.length ? values[values.length - 1] : "";
-        const trimmed = raw.trim();
-        if (trimmed) {
-          cleaned.set(key, trimmed.slice(0, 255));
-        }
+        const selected = key === "tag" || key === "tags" ? values : values.slice(-1);
+        selected.forEach((value) => {
+          if (value.trim()) cleaned.append(key, value.trim().slice(0, 255));
+        });
       });
       return cleaned.toString();
     };
@@ -759,6 +775,7 @@
     async function refreshContextualFacets() {
       if (facetController) facetController.abort();
       facetController = new AbortController();
+      const signal = facetController.signal;
       const params = new URLSearchParams();
       if (recordTypeSelect.value) params.set("record_type", recordTypeSelect.value);
       const groupVal = groupSelect?.value || "";
@@ -768,10 +785,11 @@
         const resp = await fetch(`${facetsUrl}?${params.toString()}`, {
           headers: { Accept: "application/json" },
           credentials: "same-origin",
-          signal: facetController.signal,
+          signal,
         });
         if (!resp.ok) return;
         const data = await resp.json();
+        if (signal.aborted) return;
         const key = data.contextual_key || "";
         const options = Array.isArray(data.contextual_options) ? data.contextual_options : [];
         if (key) {
@@ -804,6 +822,7 @@
           const children = [titleSpan];
           const baseParams = new URLSearchParams(window.location.search);
           baseParams.delete("page");
+          baseParams.delete("locate");
           if (recordTypeSelect.value) {
             baseParams.set("record_type", recordTypeSelect.value);
           } else {

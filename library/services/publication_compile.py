@@ -4,6 +4,7 @@ import tempfile
 import uuid
 import zipfile
 
+from django.db.models import QuerySet
 from django.utils import timezone
 from openpyxl import Workbook
 
@@ -80,13 +81,36 @@ def parse_compile_ids(raw_values) -> list[int]:
         if pid is not None and pid not in seen:
             seen.add(pid)
             out.append(pid)
-        if len(out) >= MAX_COMPILATION_ITEMS:
+        if len(out) > MAX_COMPILATION_ITEMS:
             break
     return out
 
 
+def _summary_rows(items):
+    if isinstance(items, QuerySet):
+        yield from items.values_list(
+            "publication__publication_year",
+            "publication__journal__cas_partition",
+            "publication__journal__ccf_rank",
+            "current_version__original_file",
+            "current_version__file_size",
+        )[: MAX_COMPILATION_ITEMS + 1]
+        return
+    for item in items:
+        pub = getattr(item, "publication", None)
+        journal = getattr(pub, "journal", None) if getattr(pub, "journal_id", None) else None
+        version = item.current_version if item.current_version_id else None
+        yield (
+            getattr(pub, "publication_year", None),
+            getattr(journal, "cas_partition", ""),
+            getattr(journal, "ccf_rank", ""),
+            getattr(version, "original_file", None),
+            getattr(version, "file_size", 0),
+        )
+
+
 def estimate_compilation_summary(items) -> dict:
-    raw_items = list(items)
+    raw_items = list(_summary_rows(items))
     over_limit = len(raw_items) > MAX_COMPILATION_ITEMS
     bounded = raw_items[:MAX_COMPILATION_ITEMS]
     attachment_count = 0
@@ -95,20 +119,17 @@ def estimate_compilation_summary(items) -> dict:
     cas_counts: dict[str, int] = {}
     ccf_counts: dict[str, int] = {}
 
-    for item in bounded:
-        pub = getattr(item, "publication", None)
-        journal_obj = getattr(pub, "journal", None) if pub and getattr(pub, "journal_id", None) else None
-        yr_key = str(pub.publication_year) if (pub and pub.publication_year) else "未标注年份"
+    for year, partition, rank, original, size in bounded:
+        yr_key = str(year) if year else "未标注年份"
         year_counts[yr_key] = year_counts.get(yr_key, 0) + 1
-        cas_val = (getattr(journal_obj, "cas_partition", "") or "").strip() if journal_obj else ""
-        cas_key = cas_val or "未标注"
+        cas_key = (partition or "").strip() or "未标注"
         cas_counts[cas_key] = cas_counts.get(cas_key, 0) + 1
-        ccf_val = (getattr(journal_obj, "ccf_rank", "") or "").strip() if journal_obj else ""
+        ccf_val = (rank or "").strip()
         ccf_key = f"CCF {ccf_val}" if ccf_val else "未标注"
         ccf_counts[ccf_key] = ccf_counts.get(ccf_key, 0) + 1
-        if item.current_version_id and getattr(item.current_version, "original_file", None):
+        if original:
             attachment_count += 1
-            attachment_bytes += int(getattr(item.current_version, "file_size", 0) or 0)
+            attachment_bytes += int(size or 0)
 
     estimated_bytes = attachment_bytes + len(bounded) * 4096
     return {

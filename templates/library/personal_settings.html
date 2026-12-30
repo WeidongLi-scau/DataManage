@@ -46,7 +46,8 @@
     <section class="manage-panel">
       <form method="post" class="manage-form">{% csrf_token %}
         <input type="hidden" name="section" value="landing">
-        <label for="login-landing">登录后首页（从资料链接登录时仍返回原页）</label>
+        <label for="login-landing">登录后首页</label>
+        <p class="muted">登录首页保存在账号中，各设备共用。从资料链接登录时仍返回原页。</p>
         <select id="login-landing" name="landing"><option value="home">资料检索</option><option value="workbench" {% if request.user.account_state.start_on_workbench %}selected{% endif %}>我的工作台</option></select>
         <button class="button secondary">保存首页</button>
       </form>
@@ -74,7 +75,7 @@
       <div class="settings-density-block">
         <div class="settings-appearance-copy">
           <h3 id="density-heading">列表密度</h3>
-          <p class="muted settings-appearance-desc">调整资料列表与表格行高（默认 56px / 紧凑 44px）。</p>
+          <p class="muted settings-appearance-desc">列表密度保存在当前浏览器，默认行高 56px，紧凑行高 44px。长标题可自动换行。</p>
         </div>
         <form method="post" action="{% url 'personal_settings' %}" class="density-form" aria-labelledby="density-heading">
           {% csrf_token %}

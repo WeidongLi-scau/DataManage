@@ -304,7 +304,7 @@ def _build_unit_sql_q(variants: list[str], *, is_unrestricted: bool, allowed_ids
             | Q(tags__icontains=term)
             | Q(category__name__icontains=term)
             | Q(current_version__original_name__icontains=term)
-            | extra_q
+            | (~Q(extra_metadata={}) & extra_q)
             | (Q(record_type=Material.RecordType.PUBLICATION) & term_pub_q)
         )
 

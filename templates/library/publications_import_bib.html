@@ -227,8 +227,10 @@
                         <span class="processing-pill ready">
                           {% if entry.matched_pdf.method == 'doi' %}
                             DOI 精确匹配
+                          {% elif entry.matched_pdf.method == 'arxiv_id' %}
+                            arXiv ID 精确匹配
                           {% elif entry.matched_pdf.method == 'title' %}
-                            标题相似度 {{ entry.matched_pdf.score }}
+                            {% if entry.matched_pdf.title_source == "filename" %}文件名与题名{% else %}标题{% endif %}相似度 {{ entry.matched_pdf.score }} · 请核对
                           {% else %}
                             已匹配
                           {% endif %}

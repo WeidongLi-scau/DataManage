@@ -1,11 +1,11 @@
 """Personal deadlines projected from the same permissions as the three source queues."""
 
 from collections import defaultdict
-from datetime import timedelta
+from datetime import date, timedelta
 
 from django.core.exceptions import EmptyResultSet
 from django.db import connections
-from django.db.models import BigIntegerField, Count, Exists, F, OuterRef, Q, Value
+from django.db.models import BigIntegerField, Count, Exists, F, OuterRef, Q, Value, Window
 from django.http import Http404
 from django.shortcuts import get_object_or_404
 
@@ -31,9 +31,14 @@ def _reviews(user, project, query):
     return reviews.annotate(agenda_date=F("due_date")).select_related(None).prefetch_related(None)
 
 
-def _queues(user, project, query):
+def _personal_tasks(user):
     tasks = ProjectTask.objects.filter(group__in=plan_groups(user), assignee=user, status__in=ACTIVE)
     meetings = tasks_for(user, mine=True).filter(closed_at=None, cancelled=False)
+    return tasks, meetings
+
+
+def _queues(user, project, query):
+    tasks, meetings = _personal_tasks(user)
     if project:
         tasks = tasks.filter(group=project)
         meetings = meetings.filter(meeting__group=project)
@@ -48,6 +53,12 @@ def _queues(user, project, query):
     }
 
 
+def _blocked():
+    return Exists(
+        ProjectTask.objects.filter(group_id=OuterRef("group_id"), dependents=OuterRef("pk")).exclude(status=Status.DONE)
+    )
+
+
 def _rows(source, records):
     fields = dict(
         source=Value(source),
@@ -58,13 +69,53 @@ def _rows(source, records):
         doing=Value(False),
     )
     if source == "task":
-        pending = ProjectTask.objects.filter(group_id=OuterRef("group_id"), dependents=OuterRef("pk")).exclude(
-            status=Status.DONE
-        )
-        fields.update(project_id=F("group_id"), blocked=Exists(pending), doing=Q(status=Status.DOING))
+        fields.update(project_id=F("group_id"), blocked=_blocked(), doing=Q(status=Status.DOING))
     elif source == "meeting":
         fields.update(title=F("description"), project_id=F("meeting__group_id"), parent_id=F("meeting_id"))
     return records.annotate(**fields).values(*COLUMNS)
+
+
+def workbench_tasks(user, first_reviews):
+    """Merge only the heads of the personal queues. Ties preserve each queue's own ordering."""
+    tasks, meetings = _personal_tasks(user)
+    tasks = list(
+        tasks.select_related("group")
+        .annotate(total=Window(Count("pk")), blocked=_blocked())
+        .order_by("deadline", "priority", "pk")[:5]
+    )
+    meetings = list(meetings.annotate(total=Window(Count("pk")))[:5])
+    rows = (
+        [
+            dict(
+                source="meeting",
+                item_id=m.pk,
+                title=m.description,
+                agenda_date=m.deadline,
+                project_id=m.meeting.group_id,
+                parent_id=m.meeting_id,
+            )
+            for m in meetings
+        ]
+        + [
+            dict(source="review", item_id=r.pk, title=r.title, agenda_date=r.due_date, project_id=None)
+            for r in first_reviews
+        ]
+        + [
+            dict(
+                source="task",
+                item_id=t.pk,
+                title=t.title,
+                agenda_date=t.deadline,
+                project_id=t.group_id,
+                blocked=t.blocked,
+            )
+            for t in tasks
+        ]
+    )
+    priorities = sorted(rows, key=lambda row: (row["agenda_date"] is None, row["agenda_date"] or date.max))[:4]
+    if priorities:
+        enrich_rows(user, priorities)
+    return tasks, meetings, priorities
 
 
 def _dates(today):

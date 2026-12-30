@@ -324,6 +324,7 @@ if ((entryResp.headers()["x-content-type-options"] || "").toLowerCase() !== "nos
 }
 
 await helpers.gotoReady(noJsPage, `${payload.baseUrl}/projects/${payload.groupId}/files/${payload.folderId}/`);
+await noJsPage.locator(".folder-options > summary").click();
 await Promise.all([
   noJsPage.waitForNavigation({ waitUntil: "load" }),
   noJsPage.click('form[action*="/lock/"] button[type="submit"]'),

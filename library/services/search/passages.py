@@ -1,10 +1,11 @@
+import heapq
 import re
 
 from django.conf import settings
 from django.db import connection, transaction
-from django.db.models import BooleanField, Case, F, FloatField, IntegerField, Q, Value, When
+from django.db.models import BooleanField, Case, F, FloatField, IntegerField, Q, Value, When, Window
 from django.db.models.expressions import RawSQL
-from django.db.models.functions import Greatest, Lower, StrIndex, Substr
+from django.db.models.functions import Greatest, Lower, RowNumber, StrIndex, Substr
 
 from ...models import Material, MaterialTextChunk, MaterialVersion
 from ...permissions import accessible_groups, accessible_materials, visible_group_id_set
@@ -719,6 +720,88 @@ def fetch_extracted_text_windows_and_matched_pages(
     return extracted_map, matched_pages_map
 
 
+def _rank_expression(clauses):
+    expressions = _build_clause_tsqueries(clauses) if connection.vendor == "postgresql" else []
+    if not expressions:
+        return None
+    combined = " & ".join(f"({expr})" for expr in expressions)
+    vector = "rank_vector" if settings.PASSAGE_RANK_VECTOR else "to_tsvector('simple', search_tokens)"
+    return RawSQL(
+        f"COALESCE(ts_rank_cd({vector}, to_tsquery('simple', %s)), 0.0)",
+        [combined],
+        output_field=FloatField(),
+    )
+
+
+def _fallback_matches(chunks, query, clauses, *, limit, offset=0, per_version=False):
+    """Score every match exactly once. Keep only lightweight keys up to the page boundary.
+
+    SQL LOWER/REPLACE cannot reproduce Unicode casefold and ordered synonym scoring.
+    The weakest retained match is the root, so ties prefer smaller (version, seq).
+    Evidence uses a separate heap per selected current version (at most six).
+    """
+    heaps = {}
+    total = 0
+    end = offset + limit
+    rows = chunks.order_by().values_list("pk", "version_id", "seq", "content")
+    for pk, vid, seq, content in rows.iterator(chunk_size=128):
+        total += 1
+        score = _score_chunk_match(content, query, clauses) or 0.5
+        key = (score, -vid, -seq, pk)
+        heap = heaps.setdefault(vid if per_version else None, [])
+        if len(heap) < end:
+            heapq.heappush(heap, key)
+        elif key > heap[0]:
+            heapq.heapreplace(heap, key)
+    if offset >= total:
+        return total, []
+    return total, [(score, pk) for heap in heaps.values() for score, _, _, pk in sorted(heap, reverse=True)[offset:]]
+
+
+def _matching_chunks(materials, clauses):
+    versions = materials.select_related(None).prefetch_related(None).order_by().values("current_version_id")
+    return _apply_chunk_query_filters(MaterialTextChunk.objects.filter(version_id__in=versions), clauses)
+
+
+def evidence_chunks(query, user, scope, selected):
+    """Return bounded original passages, without counting hits or fetching project relations."""
+    clauses = expand_query_clauses_with_synonyms(query)
+    if not clauses:
+        return []
+    materials = accessible_materials(user).filter(pk__in=scope.order_by().values("pk"))
+    if selected:
+        materials = materials.filter(pk__in=[obj.pk for obj in selected])
+    chunks = _matching_chunks(materials, clauses)
+    limit = 12 if selected else 60
+    rank = _rank_expression(clauses)
+    if rank is None:
+        _, keys = _fallback_matches(chunks, query, clauses, limit=limit, per_version=bool(selected))
+        ids = [pk for _, pk in keys]
+    else:
+        ranked = chunks.annotate(_score=rank).order_by("-_score", "version_id", "seq")
+        if selected:
+            ranked = ranked.annotate(
+                _position=Window(RowNumber(), partition_by="version_id", order_by=[F("_score").desc(), "seq"])
+            ).filter(_position__lte=limit)
+        ids = list(ranked.values_list("pk", flat=True)[: limit * (len(selected) or 1)])
+
+    # Recheck visibility and the current version, including after a concurrent replacement.
+    fields = (
+        "pk",
+        "version_id",
+        "seq",
+        "page_number",
+        "char_start",
+        "char_end",
+        "content",
+        "version__material_id",
+        "version__material__title",
+        "version__version_number",
+    )
+    originals = {row["pk"]: row for row in chunks.filter(pk__in=ids).values(*fields)}
+    return [originals[pk] for pk in ids if pk in originals]
+
+
 def search_passages_page(
     query: str,
     user,
@@ -752,10 +835,9 @@ def search_passages_page(
         if allowed_group_id_set is None and not accessible_groups(user, token=token).filter(pk=eff_group_id).exists():
             return {"items": [], "total_items": 0, "limit": eff_limit, "offset": eff_offset, "query": cleaned_query}
 
+    mat_qs = accessible_materials(user, token=token).filter(current_version_id__isnull=False)
     if material_queryset is not None:
-        mat_qs = material_queryset.filter(current_version_id__isnull=False)
-    else:
-        mat_qs = accessible_materials(user, token=token).filter(current_version_id__isnull=False)
+        mat_qs = mat_qs.filter(pk__in=material_queryset.order_by().values("pk"))
     if eff_group_id is not None:
         mat_qs = mat_qs.filter(groups__pk=eff_group_id)
     if record_type:
@@ -772,14 +854,9 @@ def search_passages_page(
     if not clauses:
         return {"items": [], "total_items": 0, "limit": eff_limit, "offset": eff_offset, "query": cleaned_query}
 
-    version_subquery = mat_qs.select_related(None).prefetch_related(None).order_by().values("current_version_id")
-    chunk_qs = MaterialTextChunk.objects.filter(version_id__in=version_subquery)
-    chunk_qs = _apply_chunk_query_filters(chunk_qs, clauses)
-
-    use_pg_ranking = connection.vendor == "postgresql"
-    clause_tsqueries = _build_clause_tsqueries(clauses) if use_pg_ranking else []
-    if use_pg_ranking and clause_tsqueries:
-        combined_tsquery = " & ".join(f"({expr})" for expr in clause_tsqueries)
+    chunk_qs = _matching_chunks(mat_qs, clauses)
+    rank = _rank_expression(clauses)
+    if rank is not None:
         total_items = chunk_qs.count()
         if total_items == 0 or eff_offset >= total_items:
             return {
@@ -789,15 +866,8 @@ def search_passages_page(
                 "offset": eff_offset,
                 "query": cleaned_query,
             }
-        vector = "rank_vector" if settings.PASSAGE_RANK_VECTOR else "to_tsvector('simple', search_tokens)"
         page_chunks = list(
-            chunk_qs.annotate(
-                _ts_rank=RawSQL(
-                    f"COALESCE(ts_rank_cd({vector}, to_tsquery('simple', %s)), 0.0)",
-                    [combined_tsquery],
-                    output_field=FloatField(),
-                )
-            )
+            chunk_qs.annotate(_ts_rank=rank)
             .select_related(
                 "version",
                 "version__material",
@@ -812,31 +882,16 @@ def search_passages_page(
             (round(max(0.0001, float(getattr(chunk, "_ts_rank", 0.0) or 0.0)), 4), chunk) for chunk in page_chunks
         ]
     else:
-        candidate_limit = min(500, max(100, (eff_offset + eff_limit) * 5))
-        candidates = list(
-            chunk_qs.select_related(
-                "version",
-                "version__material",
-                "version__material__folder",
-                "version__material__folder__group",
-            )
-            .defer("version__extracted_text")
+        total_items, keys = _fallback_matches(chunk_qs, cleaned_query, clauses, limit=eff_limit, offset=eff_offset)
+        # Recheck current version, scope and text at hydration. Never load other pages' relations.
+        chunks = (
+            chunk_qs.filter(pk__in=[pk for _, pk in keys])
+            .select_related("version__material__folder__group")
+            .defer("version__extracted_text", "search_tokens")
             .prefetch_related("version__material__groups")
-            .order_by("version_id", "seq")[:candidate_limit]
+            .in_bulk()
         )
-        if not candidates:
-            return {"items": [], "total_items": 0, "limit": eff_limit, "offset": eff_offset, "query": cleaned_query}
-
-        scored: list[tuple[float, MaterialTextChunk]] = []
-        for chunk in candidates:
-            score = _score_chunk_match(chunk.content, cleaned_query, clauses)
-            if score <= 0:
-                score = 0.5
-            scored.append((score, chunk))
-
-        scored.sort(key=lambda pair: (-pair[0], pair[1].version_id, pair[1].seq))
-        total_items = len(scored)
-        page_slice = scored[eff_offset : eff_offset + eff_limit]
+        page_slice = [(score, chunks[pk]) for score, pk in keys if pk in chunks]
 
     items: list[dict] = []
     for score, chunk in page_slice:

@@ -20,7 +20,8 @@
     <a class="button ghost" href="{% url 'research_quality' %}">书目核对</a>
     <a class="button primary" href="{% url 'publications_import_bib' %}">批量导入 BibTeX / RIS</a>
     <button type="button" class="button secondary pub-export-trigger" command="toggle-popover" commandfor="pub-export-popover" data-popover-trigger="pub-export-popover" aria-haspopup="menu" aria-expanded="false" aria-controls="pub-export-popover" data-js-only>导出 {% ui_icon 'i-chevron-down' %}</button>
-    <div id="pub-export-popover" popover="auto" class="action-popover" data-anchored-popover role="menu" aria-label="导出成果格式">
+    <div id="pub-export-popover" popover="auto" class="action-popover" data-anchored-popover role="menu" aria-label="导出成果格式" aria-describedby="pub-export-help">
+      <p role="presentation" class="field-help" id="pub-export-help">表格与引文按当前筛选导出。当前筛选共 {{ page_obj.paginator.count }} 篇，单次最多 {{ export_max_rows }} 篇。{% if page_obj.paginator.count > export_max_rows %}请先缩小筛选范围。{% endif %}</p>
       <a class="action-popover-item" role="menuitem" href="{% if filter_query %}?{{ filter_query }}&amp;format=xlsx{% else %}?format=xlsx{% endif %}"><span>导出 Excel</span><small>.xlsx</small></a>
       <a class="action-popover-item" role="menuitem" href="{% if filter_query %}?{{ filter_query }}&amp;format=csv{% else %}?format=csv{% endif %}"><span>导出 CSV</span><small>.csv</small></a>
       <a class="action-popover-item" role="menuitem" href="{% if filter_query %}?{{ filter_query }}&amp;format=bib{% else %}?format=bib{% endif %}"><span>导出 BibTeX</span><small>.bib</small></a>
@@ -34,6 +35,7 @@
     <details class="action-disclosure-fallback" data-no-js-only>
       <summary class="button secondary">导出 {% ui_icon 'i-chevron-down' %}</summary>
       <div class="action-disclosure-menu">
+        <p class="field-help">表格与引文按当前筛选导出。当前筛选共 {{ page_obj.paginator.count }} 篇，单次最多 {{ export_max_rows }} 篇。{% if page_obj.paginator.count > export_max_rows %}请先缩小筛选范围。{% endif %}</p>
         <a class="action-popover-item" href="{% if filter_query %}?{{ filter_query }}&amp;format=xlsx{% else %}?format=xlsx{% endif %}"><span>导出 Excel</span><small>.xlsx</small></a>
         <a class="action-popover-item" href="{% if filter_query %}?{{ filter_query }}&amp;format=csv{% else %}?format=csv{% endif %}"><span>导出 CSV</span><small>.csv</small></a>
         <a class="action-popover-item" href="{% if filter_query %}?{{ filter_query }}&amp;format=bib{% else %}?format=bib{% endif %}"><span>导出 BibTeX</span><small>.bib</small></a>
@@ -308,6 +310,7 @@
         <div class="pub-bulk-bar-left">
           <span class="result-count tabular" data-pub-selected-count data-js-only>已选 0 篇</span>
           <span class="result-count" data-no-js-only>勾选成果后可执行批量操作</span>
+          <span class="field-help" id="pub-notes-help">只导出已选成果的笔记，每批最多 {{ publication_selection_limit }} 篇。</span>
         </div>
         <div class="pub-bulk-bar-actions">
           <button type="button" class="button sm secondary" data-pub-bulk-copy="gbt" data-js-only disabled>复制 GB/T 7714</button>
@@ -319,7 +322,7 @@
             <button type="button" class="action-popover-item" role="menuitem" data-pub-bulk-copy="ris" disabled><span>复制 RIS</span><small>.ris</small></button>
             <button type="button" class="action-popover-item" role="menuitem" data-pub-bulk-copy="csljson" disabled><span>复制 CSL-JSON</span><small>.json</small></button>
           </div>
-          <button type="submit" name="action" value="bulk_export_notes" class="button sm secondary">批量导出笔记 (.md)</button>
+          <button type="submit" name="action" value="bulk_export_notes" class="button sm secondary" aria-describedby="pub-notes-help">批量导出笔记 (.md)</button>
           {% if not is_restricted_role %}
             <details class="pub-bulk-manage-disclosure" data-pub-disclosure>
               <summary class="button sm ghost">批量整理 / 署名 {% ui_icon 'i-chevron-down' %}</summary>

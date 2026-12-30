@@ -780,7 +780,7 @@ page.on("console", (m) => {
 
 await helpers.gotoReady(page, `${payload.baseUrl}/`);
 const homeEmpty = await page.textContent("main");
-if (!homeEmpty.includes("资料库还没有内容")) {
+if (!homeEmpty.includes("暂无可见资料") || !homeEmpty.includes("上传第一份资料")) {
   throw new Error(`Expected empty home state, got: ${homeEmpty}`);
 }
 

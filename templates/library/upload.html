@@ -90,9 +90,9 @@
   <section class="upload-files-section" aria-labelledby="upload-heading">
     <div class="upload-section-head">
       <h2 id="upload-heading">选择文件 <span class="required-mark" aria-hidden="true">*</span><span class="visually-hidden">（必填）</span></h2>
-      <p class="field-help">单文件直传上限 {{ single_request_limit_label }}，更大文件自动分片续传（最高 {{ chunked_limit_label }}）；每批最多 {{ max_files_cap }} 个 / {{ max_batch_limit_label }}。</p>
+      <p class="field-help">单文件直传上限 {{ single_request_limit_label }}，每批最多 {{ max_files_cap }} 个 / {{ max_batch_limit_label }}。<span data-js-only>更大文件自动分片续传，最高 {{ chunked_limit_label }}。</span><span data-no-js-only>关闭脚本时仅支持直传。更大文件需开启脚本使用分片续传。</span></p>
     </div>
-    <div class="drop-zone" id="upload-drop-zone" data-max-file-size="{{ max_size_mb }}" data-single-request-max-bytes="{{ max_upload_size_bytes }}" data-max-chunked-file-bytes="{{ max_chunked_file_size }}" data-max-chunked-size-label="{{ chunked_limit_label }}" data-chunked-part-size="{{ chunked_part_size_bytes }}" data-max-batch-size-mb="1024" data-max-files="{{ max_files_cap }}" data-chunk-max-files="{{ chunk_max_files }}" data-chunk-max-size-mb="{{ chunk_max_size_mb }}" data-chunk-concurrency="1">
+    <div class="drop-zone" id="upload-drop-zone" data-max-file-size="{{ max_size_mb }}" data-single-request-max-bytes="{{ max_upload_size_bytes }}" data-max-chunked-file-bytes="{{ max_chunked_file_size }}" data-max-chunked-size-label="{{ chunked_limit_label }}" data-chunked-part-size="{{ chunked_part_size_bytes }}" data-max-batch-size-mb="{{ max_batch_size_mb }}" data-max-batch-bytes="{{ max_batch_size_bytes }}" data-max-batch-label="{{ max_batch_limit_label }}" data-max-files="{{ max_files_cap }}" data-chunk-max-files="{{ chunk_max_files }}" data-chunk-max-size-mb="{{ chunk_max_size_mb }}" data-chunk-concurrency="1">
       <span class="upload-icon" aria-hidden="true">{% ui_icon 'i-upload' %}</span>
       <label for="id_files"><strong>选择一个或多个文件<span data-drop-hint data-js-only>，或拖放到这里</span></strong></label>
       <small id="file-help">不限制文件类型；单文件自定义标题/标签优先于下方公共信息。</small>

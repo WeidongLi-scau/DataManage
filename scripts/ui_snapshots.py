@@ -643,6 +643,13 @@ for (const c of payload.contexts) {
         const out = { overflow, h1Top };
         if (routeName === "workbench") {
           out.firstReview = document.querySelector("#wb-reviews li")?.getBoundingClientRect().top;
+          const priorities = [...document.querySelectorAll(".workbench-priority li")];
+          out.firstPriority = priorities[0]?.getBoundingClientRect().top;
+          out.firstPriorityReview = priorities.find(el => el.dataset.source === "review")?.getBoundingClientRect().top;
+          out.priorityComplete = priorities.filter(el => {
+            const rect = el.getBoundingClientRect();
+            return rect.top >= 0 && rect.bottom <= vh;
+          }).length;
         }
         if (routeName === "dashboard") {
           out.overdueTop = document.querySelector('[data-queue="overdue"]')?.getBoundingClientRect().top;

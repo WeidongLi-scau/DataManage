@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+from html import unescape
 import io
 from pathlib import Path
+import re
 import tempfile
 from unittest import mock
+from urllib.parse import parse_qs, urljoin, urlsplit
 import zipfile
 
 from django.contrib.auth import get_user_model
@@ -16,6 +19,7 @@ from django.db import connection
 from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 from openpyxl import Workbook
 from PIL import Image, ImageDraw
 from pypdf import PdfWriter
@@ -32,6 +36,7 @@ from library.models import (
     MaterialTextChunk,
     MaterialVersion,
     PublicationMetadata,
+    RecentMaterialAccess,
     SavedFilter,
     UserAccountState,
 )
@@ -842,7 +847,9 @@ class R2HomeMatchedPageAndPassagesViewTests(_WorkspaceMixin, TestCase):
             html = resp.content.decode()
             self.assertIn("命中第 2 页", html)
             self.assertIn("· 共 2 页", html)
-            self.assertIn(f"/materials/{self.pdf_materials[0][0].pk}/?q=photonics#page=2", html)
+            self.assertRegex(
+                html, rf"/materials/{self.pdf_materials[0][0].pk}/\?origin=[^&\"]+&amp;q=photonics&amp;page=2#page=2"
+            )
             self.assertNotIn("Secret GroupB Photonics", html)
 
         # Helper unit check: returns <= 1 query for batch
@@ -884,7 +891,7 @@ class R2HomeMatchedPageAndPassagesViewTests(_WorkspaceMixin, TestCase):
         self.assertEqual(len(chunk_queries), 1)
         html_meili = resp_meili.content.decode()
         self.assertIn("命中第 2 页", html_meili)
-        self.assertNotIn(f"/materials/{self.txt_mat.pk}/?q=photonics#page=", html_meili)
+        self.assertNotRegex(html_meili, rf"/materials/{self.txt_mat.pk}/\?[^\"]*#page=")
 
     def test_home_view_passages_acl_filters_empty_pagination_saved_filter_and_export(self):
         self.client.force_login(self.member)
@@ -1088,6 +1095,55 @@ class R3PreviewPageMatchesNoJsAndCspTests(_WorkspaceMixin, TestCase):
         self.pdf_mat.deleted_at = timezone.now()
         self.pdf_mat.save(update_fields=["deleted_at"])
         self.assertEqual(self.client.get(url, {"q": "transformer"}).status_code, 404)
+
+    def test_nojs_search_hits_override_resume_and_keep_the_return_target(self):
+        self.client.force_login(self.member)
+        RecentMaterialAccess.objects.create(
+            user=self.member,
+            material=self.pdf_mat,
+            last_page=3,
+            last_version_id=self.pdf_ver.pk,
+            progress_updated_at=timezone.now(),
+        )
+        listing = self.client.get("/", {"q": "transformer", "view": "card"})
+        matched = listing.context["page_obj"][0].matched_detail_url
+        passages = self.client.get("/", {"q": "transformer", "view": "passages"})
+        hit = next(row for row in passages.context["passage_hits"] if row["page_number"] == 2)
+        for url in (matched, hit["jump_url"]):
+            with self.subTest(url=url):
+                detail = self.client.get(url)
+                self.assertEqual(detail.context["initial_pdf_page"], 2)
+                self.assertContains(
+                    detail, f'data-pdf-fallback src="{reverse("preview_content", args=[self.pdf_mat.pk])}#page=2"'
+                )
+
+    def test_nojs_preview_links_keep_only_reading_and_return_parameters(self):
+        self.client.force_login(self.member)
+        listing = self.client.get("/", {"q": "transformer"})
+        origin = parse_qs(urlsplit(listing.context["page_obj"][0].detail_url).query)["origin"][0]
+        path = reverse("material_detail", args=[self.pdf_mat.pk])
+        for source in (
+            {"origin": origin, "layout": "card"},
+            {"results": "q=transformer&view=passages&page=2", "hit": "7"},
+        ):
+            response = self.client.get(path, dict(source, q="transformer", page=2, shares_open=1))
+            links = re.findall(
+                r'href="(\?[^"]+)"[^>]*>(原始预览|已提取全文|在已提取全文中查看|第 4 页)</a>', response.content.decode()
+            )
+            self.assertEqual(len(links), 4)
+            for link, label in links:
+                with self.subTest(source=list(source), link=label):
+                    url = urljoin(path, unescape(link))
+                    params = parse_qs(urlsplit(url).query)
+                    self.assertNotIn("shares_open", params)
+                    for key, value in source.items():
+                        self.assertEqual(params.get(key), [value])
+                    detail = self.client.get(url)
+                    self.assertEqual(detail.context["initial_pdf_page"], 4 if label == "第 4 页" else 2)
+                    if "origin" in source:
+                        self.assertIn("view=card", detail.context["result_back"]["url"])
+                    else:
+                        self.assertContains(detail, "q=transformer&amp;view=passages&amp;page=2#hit-7")
 
     def test_detail_ssr_nojs_fallback_preview_html_fragment_and_strict_csp(self):
         self.client.force_login(self.staff)

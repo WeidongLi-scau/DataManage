@@ -1,6 +1,6 @@
     {% if can_apply_templates %}
       {% if folder_templates or has_bound_templates or deliverable_missing_count %}
-        <details class="manage-panel template-governance-card template-governance-disclosure"{% if deliverable_missing_count or template_preview %} open{% endif %} aria-label="目录模板绑定与补齐">
+        <details class="manage-panel template-governance-card template-governance-disclosure"{% if template_error or template_preview %} open{% endif %} aria-label="目录模板绑定与补齐">
           <summary class="template-governance-head">
             <span class="template-governance-title">应用 / 关联目录模板</span>
             <span class="template-governance-meta">

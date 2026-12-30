@@ -204,7 +204,10 @@ class ResearchDeskTests(TestCase):
         link = Notification.objects.get(kind="subscription").link_url
         self.assertContains(self.client.get(link), "Study")
         self.group.members.clear()
-        self.assertNotContains(self.client.get(link), "Study")
+        old_notice = self.client.get(link)
+        self.assertNotContains(old_notice, "Study")
+        self.assertContains(old_notice, "目前可见 0 份")
+        self.assertContains(old_notice, "权限、版本或筛选条件")
         self.assertNotContains(self.client.post("/research/evidence/", {"question": "tactile"}), "92%")
 
     def test_lost_evidence_does_not_restore_superseded_check(self):
@@ -729,7 +732,9 @@ class ResearchDeskTests(TestCase):
         self.assertNotContains(selected, "later context")
         self.assertContains(selected, "暂无可检索段落")
         export = self.client.post(url, {"question": "Tactile", "export": "1"})
-        self.assertIn(f"版本 ID {v.pk}", export.content.decode())
+        self.assertContains(page, f"片段 #{first.seq + 1}</a>")
+        self.assertContains(export, f"片段 #{first.seq + 1}")
+        self.assertContains(export, f"版本 ID {v.pk} · 段落索引 {first.seq}")
 
     def test_postgres_rank_vector_tracks_updates(self):
         from django.db import connection

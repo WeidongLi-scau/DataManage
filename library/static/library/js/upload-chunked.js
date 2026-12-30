@@ -84,7 +84,8 @@
 
   const getChunkSessionSignature = (entry, dest) => {
     const sortedGroups = [...(dest?.groupIds || [])].sort((a, b) => a - b).join(",");
-    return `${dest?.formAction || "/upload/"}|${dest?.folderId || ""}|${sortedGroups}|${entry.file.name}|${entry.file.size}|${entry.file.lastModified || 0}`;
+    const path = entry.path || entry.file.name;
+    return `${dest?.formAction || "/upload/"}|${dest?.folderId || ""}|${sortedGroups}|${path}|${entry.file.size}|${entry.file.lastModified || 0}`;
   };
 
   const persistChunkSession = (form, entry, sessionInfo, dest) => {
@@ -101,9 +102,11 @@
       groupIds: [...(dest.groupIds || [])].sort((a, b) => a - b),
       replaceMaterialId: dest.replaceMaterialId ?? null,
     };
+    const map = readPersistedChunkSessions(form);
+    const previous = entry.chunkSessionSignature;
+    if (previous && previous !== sig && map[previous]?.uploadId === record.uploadId) delete map[previous];
     entry.chunkSession = record;
     entry.chunkSessionSignature = sig;
-    const map = readPersistedChunkSessions(form);
     map[sig] = record;
     writePersistedChunkSessions(form, map);
   };
@@ -266,6 +269,30 @@
       return { halted: "user", errorMeta: null };
     };
 
+    const requireReview = (message) => {
+      entry.status = "failed";
+      entry.row.classList.add("is-failed");
+      if (entry.statusEl) entry.statusEl.textContent = message;
+      return { halted: "validation", errorMeta: { status: 0, payload: { errors: [message] } } };
+    };
+
+    // A matching name, size and mtime only locate a *candidate* saved session.
+    // Bind the server's assembly check to the bytes the user actually selected.
+    if (!entry.sha256) {
+      try {
+        entry.sha256 = await computeSha256Hex(entry.file, {
+          onProgress: (done, total) => {
+            if (getAbortReason()) throw new Error("cancelled");
+            if (entry.statusEl) entry.statusEl.textContent = `核对文件内容 ${Math.round(100 * done / total)}%`;
+          },
+        });
+        if (!entry.sha256) throw new Error("unreadable");
+      } catch {
+        if (getAbortReason() === "user") return markAbortedByUser();
+        if (getAbortReason()) return markPausedNetwork();
+        return requireReview("无法核对文件内容，请移除后重新选择原文件。");
+      }
+    }
     let sessionInfo = null;
     if (entry.chunkSession?.urls?.status_url) {
       const statusUrl = entry.chunkSession.urls.status_url;
@@ -274,9 +301,33 @@
           method: "GET",
           headers: { "Accept": "application/json", "X-Requested-With": "XMLHttpRequest" },
         });
+        if (statusResp.redirected || statusResp.status === 401 || statusResp.status === 403) {
+          return requireReview("请在新标签页核对登录状态和项目权限，再回到此页重试。");
+        }
         if (statusResp.ok) {
           const statusData = await statusResp.json().catch(() => null);
-          if (statusData?.status === "active") {
+          if (!statusData?.status) return requireReview("无法读取断点状态，请检查登录状态后重试。");
+          const stored = statusData.status === "completed" || statusData.status === "completing";
+          if (stored && !statusData.expected_sha256) {
+            removePersistedChunkSession(form, entry, folderSelect);
+            entry.chunkSession = null;
+            return requireReview("旧会话已完成传输，缺少文件摘要。请先在“我的上传”核对入库结果，确认缺失后再重试。");
+          }
+          if (statusData.expected_sha256 !== entry.sha256 || statusData.total_size !== entry.file.size ||
+              statusData.upload_id !== entry.chunkSession.uploadId ||
+              (statusData.folder_id || null) !== currentDest.folderId ||
+              !currentDest.groupIds.includes(statusData.group_id) ||
+              (statusData.status !== "completed" && (statusData.material_id || null) !== currentDest.replaceMaterialId)) {
+            // Never append to a different file, or to legacy partial uploads without a digest.
+            removePersistedChunkSession(form, entry, folderSelect);
+            entry.chunkSession = null;
+          } else if (!statusData.relative_path) {
+            return requireReview("无法核对原上传目录，请刷新页面后重试。");
+          } else if (statusData.relative_path !== (entry.path || entry.file.name).trim()) {
+            // Keep the other directory's saved session available for its original file.
+            entry.chunkSessionSignature = "";
+            entry.chunkSession = null;
+          } else if (statusData.status === "active") {
             sessionInfo = statusData;
           } else if (statusData?.status === "completed") {
             setCompletedBytes(getCompletedBytes() + (entry.file.size || 0));
@@ -330,7 +381,7 @@
             removePersistedChunkSession(form, entry, folderSelect);
             entry.chunkSession = null;
           }
-        } else if (statusResp.status === 404 || statusResp.status === 403 || statusResp.status === 410) {
+        } else if (statusResp.status === 404 || statusResp.status === 410) {
           removePersistedChunkSession(form, entry, folderSelect);
           entry.chunkSession = null;
         } else if (statusResp.status >= 500 || statusResp.status === 429) {
@@ -357,6 +408,7 @@
           body: JSON.stringify({
             filename: entry.file.name,
             total_size: entry.file.size,
+            expected_sha256: entry.sha256,
             chunk_size: limits.chunkedPartSize,
             ...initPayload,
           }),
@@ -393,6 +445,7 @@
           errorMeta: {
             status: initResp.status,
             payload: {
+              code: initData?.code,
               errors: initErrors,
               field_errors: initFieldErrors,
             },
@@ -488,7 +541,7 @@
         const isNetworkLike =
           partResult.kind === "error" ||
           partResult.status === 429 ||
-          partResult.status >= 500;
+          (partResult.status >= 500 && partResult.status !== 507);
         if (isNetworkLike) {
           return markPausedNetwork("已暂停待续传");
         }
@@ -502,7 +555,7 @@
         if (entry.statusEl) entry.statusEl.textContent = errMsg;
         return {
           halted: "http",
-          errorMeta: { status: partResult.status, payload: { errors: [errMsg] } },
+          errorMeta: { status: partResult.status, payload: { code: partResult.payload?.code, errors: [errMsg] } },
         };
       }
 
@@ -532,6 +585,7 @@
       }
     }
     const completeBody = JSON.stringify({
+      expected_sha256: entry.sha256,
       allow_duplicate: dupMode === "separate",
       duplicate_resolution: dupMode,
       duplicate_target_material_id: dupTargetId,
@@ -692,7 +746,7 @@
         halted: "http",
         errorMeta: {
           status: compResp.status,
-          payload: { errors: compErrors, field_errors: compFieldErrors },
+          payload: { code: compData?.code, errors: compErrors, field_errors: compFieldErrors },
         },
       };
     }

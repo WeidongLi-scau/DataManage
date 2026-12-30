@@ -9,7 +9,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from ..models import Folder, FolderTemplate, Material, PublicationMetadata
-from ..permissions import accessible_groups, accessible_materials
+from ..permissions import accessible_groups, accessible_materials, get_security_role
 from .folders import _extract_required_template_tree, compute_deliverable_checklist, folder_material_counts
 from .material_query import (
     AUTHOR_ROLE_UNSPECIFIED_SENTINEL,
@@ -212,7 +212,7 @@ def _compute_checklist_with_preloaded_templates(
 
 
 def _stats_cache_key(
-    user_id: int,
+    user,
     facet_version: int,
     group_id: int | None,
     year_from: int | None,
@@ -221,8 +221,10 @@ def _stats_cache_key(
 ) -> str:
     db_name = str(settings.DATABASES["default"].get("NAME", ""))
     db_sig = hashlib.sha256(db_name.encode("utf-8")).hexdigest()[:12]
+    # Membership changes bump the facet version. Account role changes can occur independently.
+    role = f"{int(user.is_staff)}:{int(user.is_superuser)}:{get_security_role(user)}"
     return (
-        f"teaminfo:research_stats:v1:u{user_id}:fv{facet_version}"
+        f"teaminfo:research_stats:v2:u{user.pk}:r{role}:fv{facet_version}"
         f":g{group_id if group_id is not None else 'all'}"
         f":yf{year_from if year_from is not None else 'all'}"
         f":yt{year_to if year_to is not None else 'all'}"
@@ -277,7 +279,7 @@ def build_research_stats(
 
         facet_version = get_facet_catalog_version()
         cache_key = _stats_cache_key(
-            user.pk,
+            user,
             facet_version,
             group_id,
             year_from,

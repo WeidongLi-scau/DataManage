@@ -44,6 +44,29 @@ class ProjectPlanTests(TestCase):
         data = dict(group=self.group, assignee=self.dev, **self.dates)
         return ProjectTask.objects.create(title=title, **(data | kwargs))
 
+    def test_only_shell_marks_current_page(self):
+        for view in ("board", "timeline", "responsibilities", "responsibilities&scope=all"):
+            with self.subTest(view=view):
+                page = self.client.get(self.path + "?view=" + view)
+                self.assertContains(page, 'aria-current="page"', count=1)
+                self.assertContains(page, 'aria-current="true"', count=2 if "responsibilities" in view else 1)
+
+    def test_board_soon_includes_today_but_agenda_soon_starts_tomorrow(self):
+        self.task("今日任务", deadline=self.today)
+        self.task("第七天")
+        self.task("第八天", deadline=self.today + timedelta(days=8))
+        self.client.force_login(self.dev)
+        board = self.client.get(self.path, {"due": "soon"})
+        self.assertContains(board, "今天至 7 天后到期")
+        self.assertContains(board, "今日任务")
+        self.assertContains(board, "第七天")
+        self.assertNotContains(board, "第八天")
+        agenda = self.client.get("/workbench/agenda/", {"due": "soon"})
+        self.assertContains(agenda, "明天至第 7 天")
+        self.assertNotContains(agenda, "今日任务")
+        self.assertContains(agenda, "第七天")
+        self.assertNotContains(agenda, "第八天")
+
     def test_internal_plan_is_distinct_from_public_archive(self):
         task = self.task("Internal schedule")
         hidden = self.task("Other plan", group=self.hidden)

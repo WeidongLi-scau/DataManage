@@ -38,7 +38,7 @@
   <section class="manage-panel" aria-labelledby="match-confirm-heading">
     <div class="upload-section-head">
       <h2 id="match-confirm-heading">核对匹配结果 · 已上传 <span class="tabular">{{ staged_items|length }}</span> 份 PDF（自动匹配 <span class="tabular">{{ matched_count }}</span> 份）</h2>
-      <p class="field-help">支持按 DOI、arXiv ID 与规范化标题自动匹配；可在下方下拉框手动调整或取消挂载，同一成果不可重复挂载多份 PDF。</p>
+      <p class="field-help">先核对 DOI、arXiv ID 和题名。仅按标题或文件名推荐时，请打开原件核实。同分或 DOI 不一致时请手动选择目标，也可暂不挂载。每条成果限一份 PDF。</p>
     </div>
 
     <form method="post" action="{% url 'publications_match_pdfs' %}" class="manage-form" data-match-confirm-form>
@@ -54,9 +54,9 @@
         <span>检测到多份 PDF 选择了同一条目标成果，请调整后再提交。</span>
       </div>
 
-      <div class="table-wrap">
+      <div class="table-wrap" tabindex="0" role="region" aria-label="核对 PDF 与成果的配对">
         <table class="manage-table">
-          <caption>PDF 与无附件成果配对核对表</caption>
+          <caption>PDF 与{% if is_replace_mode %}已有附件{% else %}无附件{% endif %}成果配对核对表</caption>
           <thead>
             <tr>
               <th scope="col">PDF 文件</th>
@@ -85,7 +85,7 @@
                   {% elif item.match_method == 'arxiv_id' %}
                     <span class="processing-pill ready">arXiv ID 精确匹配</span>
                   {% elif item.match_method == 'title' %}
-                    <span class="processing-pill ready">标题相似度 {{ item.match_score }}</span>
+                    <span class="processing-pill pending">{% if item.title_source == "filename" %}文件名与题名{% else %}标题{% endif %}相似度 {{ item.match_score }} · 请核对</span>
                   {% else %}
                     <span class="processing-pill pending">未自动匹配</span>
                   {% endif %}
@@ -96,7 +96,7 @@
                     <option value="">暂不挂载（跳过此 PDF）</option>
                     {% for cand in candidates %}
                       <option value="{{ cand.material_id }}" {% if item.matched_material_id == cand.material_id %}selected{% endif %}>
-                        {{ cand.title|truncatechars:72 }}{% if cand.publication_year %} ({{ cand.publication_year }}){% endif %}{% if cand.doi %} · {{ cand.doi }}{% endif %}{% if is_replace_mode and cand.current_version_number %} · 当前 v{{ cand.current_version_number }}{% endif %}
+                        #{{ cand.material_id }} · {{ cand.title }}{% if cand.publication_year %} ({{ cand.publication_year }}){% endif %}{% if cand.doi %} · {{ cand.doi }}{% endif %}{% if is_replace_mode and cand.current_version_number %} · 当前 v{{ cand.current_version_number }}{% endif %}
                       </option>
                     {% endfor %}
                   </select>

@@ -48,7 +48,7 @@ def _extract_home_titles(html_text: str) -> list[str]:
     return [
         html.unescape(re.sub(r"</?mark[^>]*>", "", t))
         for t in re.findall(
-            r'<a class="material-title" href="/materials/\d+/">(.*?)</a>',
+            r'<a class="material-title" href="/materials/\d+/(?:\?origin=[\w.:-]+)?">(.*?)</a>',
             html_text,
             flags=re.DOTALL,
         )

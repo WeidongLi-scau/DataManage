@@ -1,3 +1,4 @@
+from collections import Counter
 from pathlib import Path
 import tempfile
 from urllib.parse import urlencode
@@ -467,6 +468,7 @@ def browse(request, group_id, folder_id=None):
             "can_lock_folder": user_can_lock_folder,
             "can_manage_group": user_can_manage_group,
             **template_context,
+            "template_error": request.GET.get("template_error") == "1",
             "can_bulk_manage_page": can_bulk_manage_page,
             "reviewable_users": reviewable_users,
             "lifecycle_choices": Material.LifecycleStatus.choices,
@@ -1046,6 +1048,11 @@ def move_materials(request):
     visible_paths = {folder.pk: f"{folder.group.name} / {folder.display_path}" for folder in targets}
     if inventory_group:
         targets = inventory_targets(request.user, inventory_group, targets, managed_ids)
+        # Estimates for the native selector. The commit recomputes after locking all selected rows.
+        by_folder = Counter(item.folder_id for item in items)
+        for target in targets:
+            target.unchanged_count = by_folder[target.pk]
+            target.move_count = len(items) - target.unchanged_count
     for item in items:
         item.expected_updated_token = expected_tokens.get(item.pk, _version_token(item.updated_at))
         item.move_conflict = item.pk in conflict_ids
@@ -1232,6 +1239,7 @@ def apply_group_folder_template(request, group_id, folder_id=None):
     template_id = _parse_ascii_int(request.POST.get("template_id"), min_value=1)
     if not template_id:
         messages.error(request, "请选择有效的目录模板。")
+        return _safe_template_redirect(request, group, folder, extra_query={"template_error": 1})
     elif action == "preview":
         return _safe_template_redirect(request, group, folder, extra_query={"preview_template_id": template_id})
     else:
@@ -1245,6 +1253,7 @@ def apply_group_folder_template(request, group_id, folder_id=None):
         except (ValidationError, PermissionDenied, BulkOrganizeError) as exc:
             err_msg = getattr(exc, "message", None) or (exc.messages[0] if getattr(exc, "messages", None) else str(exc))
             messages.error(request, err_msg)
+            return _safe_template_redirect(request, group, folder, extra_query={"template_error": 1})
     return _safe_template_redirect(request, group, folder)
 
 
@@ -1266,6 +1275,7 @@ def backfill_group_folder_template(request, group_id, folder_id=None):
     except (ValidationError, PermissionDenied, BulkOrganizeError) as exc:
         err_msg = getattr(exc, "message", None) or (exc.messages[0] if getattr(exc, "messages", None) else str(exc))
         messages.error(request, err_msg)
+        return _safe_template_redirect(request, group, folder, extra_query={"template_error": 1})
     return _safe_template_redirect(request, group, folder)
 
 

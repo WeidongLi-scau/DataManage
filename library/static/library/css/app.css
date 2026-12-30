@@ -5075,3 +5075,35 @@
     box-shadow: var(--shadow-xs), var(--specular-top);
   }
 }
+
+@layer utilities {
+  #result-target:target,
+  .passage-card:target {
+    scroll-margin-block-start: calc(var(--topbar-mobile-h) + var(--space-4));
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+    border-radius: var(--radius-sm);
+  }
+
+  @media (max-width: 63.999rem) {
+    html:not(.has-js) .workspace-frame:not(.is-auth-shell) .workspace-nav-panel:not(:target),
+    html:not(.has-js) .topbar-mobile-actions {
+      display: none;
+    }
+  }
+
+  @media (min-width: 64rem) {
+    .nav-jump { display: none; }
+  }
+
+  @media (pointer: coarse) {
+    .density-switch button,
+    .theme-switch button,
+    .library-heading .heading-actions .button,
+    .result-options > summary,
+    .results-section .view-toggle :is(a, button) {
+      min-block-size: var(--target-size);
+      min-inline-size: var(--target-size);
+    }
+  }
+}

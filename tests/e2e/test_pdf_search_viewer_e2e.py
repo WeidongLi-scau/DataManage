@@ -256,6 +256,18 @@ try {
     null,
     { timeout: 10000 }
   );
+  // Sharing a page never discloses the current query or list state.
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
+    value: {writeText: async (text) => { window.copiedPageLink = text; }},
+  }));
+  await page.click("[data-pdf-more-trigger]");
+  await page.click("[data-pdf-copy-link]");
+  await page.waitForFunction(() => window.copiedPageLink);
+  const copied = await page.evaluate(() => window.copiedPageLink);
+  if (copied !== payload.baseUrl + "/materials/" + payload.matId + "/#page=3") {
+    throw Error("Page link included private query or navigation state");
+  }
+  await page.keyboard.press("Escape");
   await page.click("[data-pdf-search-clear]");
   await page.waitForFunction(
     () => document.querySelector("[data-pdf-match-bar]")?.hidden === true,
@@ -451,6 +463,75 @@ try {
         )
         self.assertEqual(viewer_res["annotateBtnCount"], 0)
         self.assertEqual(viewer_res["copyBtnCount"], 1)
+
+    def test_quick_pdf_switch_and_close_release_requests_and_listeners(self) -> None:
+        for label in ("A", "B"):
+            SeedFactory.create_material_with_version(
+                title=f"ViewerCycle {label}",
+                uploaded_by=self.contributor,
+                groups=[self.group],
+                folder=self.folder,
+                file_name=f"cycle_{label}.pdf",
+                file_bytes=_make_multipage_text_pdf([label, "More"]),
+                extracted_text=f"{label}\fMore",
+            )
+        result = run_playwright_script(
+            self,
+            r"""
+const ctx = await browser.newContext({storageState: helpers.storageState});
+try {
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on("pageerror", e => errors.push(String(e)));
+  await helpers.gotoReady(page, payload.baseUrl + "/?q=ViewerCycle");
+  await page.evaluate(() => {
+    window.viewerCounts = {media: 0, jumps: 0, aborts: 0};
+    for (const [method, delta] of [["addEventListener", 1], ["removeEventListener", -1]]) {
+      const original = EventTarget.prototype[method];
+      EventTarget.prototype[method] = function(type, ...rest) {
+        if (this instanceof MediaQueryList && type === "change") window.viewerCounts.media += delta;
+        if (this === document && type === "teaminfo:pdf-jump") window.viewerCounts.jumps += delta;
+        return original.call(this, type, ...rest);
+      };
+    }
+    const originalFetch = window.fetch;
+    window.fetch = (url, options) => {
+      if (String(url).includes("fragment=1")) {
+        options.signal.addEventListener("abort", () => window.viewerCounts.aborts++);
+      }
+      return originalFetch(url, options);
+    };
+  });
+  const trigger = page.locator("a[data-quick-preview]:visible").first();
+  const dialog = page.locator("#quick-preview-dialog");
+  const loaded = () => page.waitForFunction(() =>
+    document.querySelector("[data-qp-body] [data-pdf-status]")?.textContent.includes("第 1 / 2 页")
+  );
+  await trigger.focus();
+  await trigger.press("Enter");
+  await loaded();
+  await dialog.locator("[data-qp-next]").click();
+  await loaded();
+  await dialog.locator("[data-qp-prev]").click();
+  await loaded();
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.querySelector("[data-qp-body]").childElementCount === 0);
+  const focused = await trigger.evaluate(el => el === document.activeElement);
+  const counts = await page.evaluate(() => window.viewerCounts);
+  return {errors, focused, counts, canvases: await dialog.locator("canvas").count()};
+} finally {
+  await ctx.close();
+}
+""",
+            {"baseUrl": self.server.base_url},
+            credentials=(self.contributor.username, DEFAULT_E2E_PASSWORD),
+            base_url=self.server.base_url,
+            skip_if_unavailable=True,
+        )
+        self.assertEqual(result["errors"], [])
+        self.assertTrue(result["focused"])
+        self.assertEqual(result["canvases"], 0)
+        self.assertEqual(result["counts"], {"media": 0, "jumps": 0, "aborts": 3})
 
     def test_passages_and_pdf_viewer_axe_wcag22_aa_and_zero_overflow(self) -> None:
         routes = [

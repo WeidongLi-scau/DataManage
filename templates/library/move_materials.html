@@ -36,7 +36,7 @@
         <select id="move-target" name="folder" required data-searchable="true">
           <option value="">请选择文件夹</option>
           {% for target in targets %}
-            <option value="{{ target.pk }}"{% if selected_folder_id == target.pk %} selected{% endif %}>{{ target.group.name }} / {{ target.display_path }}{% if target.tree_is_locked %}（{% if target.is_locked %}目录锁定{% else %}上级目录锁定{% endif %}）{% endif %}</option>
+            <option value="{{ target.pk }}"{% if selected_folder_id == target.pk %} selected{% endif %}>{{ target.group.name }} / {{ target.display_path }}{% if inventory_group %} · 预计移动 {{ target.move_count }} 份，原位保留 {{ target.unchanged_count }} 份{% endif %}{% if target.tree_is_locked %}（{% if target.is_locked %}目录锁定{% else %}上级目录锁定{% endif %}）{% endif %}</option>
           {% endfor %}
         </select>
       </div>

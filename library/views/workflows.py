@@ -121,6 +121,7 @@ from ..services.publication_compile import (
     estimate_compilation_summary,
     parse_compile_ids,
 )
+from ..services.result_navigation import ResultList, clean_filters
 from ..services.search import search_collection_candidate_materials
 from ..services.validation import MAX_DB_INT32, parse_safe_date, strip_nul
 from ..services.validation import parse_ascii_int as _parse_ascii_int
@@ -811,11 +812,11 @@ def bulk_materials(request):
 
 
 _PUBLICATION_EXPORT_FORMATS = frozenset({"csv", "xlsx", "bib", "gbt7714", "apa", "ris", "csljson", "ieee"})
+_PUBLICATION_SELECTION_LIMIT = 200
 
 
 def _pub_remove_filter_url(request, keys_to_remove) -> str:
-    params = request.GET.copy()
-    params.pop("page", None)
+    params = clean_filters(request.GET)
     for key in keys_to_remove:
         params.pop(key, None)
     encoded = params.urlencode()
@@ -824,8 +825,7 @@ def _pub_remove_filter_url(request, keys_to_remove) -> str:
 
 
 def _pub_toggle_param_url(request, key: str, value: str, current_value: str) -> str:
-    params = request.GET.copy()
-    params.pop("page", None)
+    params = clean_filters(request.GET)
     if current_value == value:
         params.pop(key, None)
     else:
@@ -836,8 +836,7 @@ def _pub_toggle_param_url(request, key: str, value: str, current_value: str) -> 
 
 
 def _pub_toggle_tag_url(request, tag_name: str, active_tags: list[str]) -> str:
-    params = request.GET.copy()
-    params.pop("page", None)
+    params = clean_filters(request.GET)
     params.pop("tag", None)
     params.pop("tags", None)
     target_cf = tag_name.casefold()
@@ -863,7 +862,7 @@ def _parse_bulk_publication_ids(request) -> list[int]:
         if pid is not None and pid not in seen:
             seen.add(pid)
             out.append(pid)
-        if len(out) >= 200:
+        if len(out) > _PUBLICATION_SELECTION_LIMIT:
             break
     return out
 
@@ -885,6 +884,13 @@ def _handle_publications_bulk_post(request):
     action = strip_nul(request.POST.get("action") or "").strip()
     mat_ids = _parse_bulk_publication_ids(request)
     redirect_url = _publications_redirect_url(request)
+
+    if len(mat_ids) > _PUBLICATION_SELECTION_LIMIT:
+        msg = f"每批最多选择 {_PUBLICATION_SELECTION_LIMIT} 篇成果，请分批操作。本次未处理任何成果。"
+        if is_json:
+            return JsonResponse({"ok": False, "error": msg}, status=400), None
+        messages.warning(request, msg)
+        return redirect(redirect_url), None
 
     if action == "batch_enrich" and not bool(getattr(settings, "ENABLE_EXTERNAL_METADATA_ENRICHER", False)):
         msg = "外部 DOI/arXiv 自动补全当前处于关闭状态，请前往 /system/ 系统配置概览核查 ENABLE_EXTERNAL_METADATA_ENRICHER。"
@@ -1442,8 +1448,8 @@ def publications(request):
         )
 
     export_format = strip_nul(request.GET.get("format") or "").strip().lower()
+    max_rows = max(1, int(getattr(settings, "PUBLICATION_EXPORT_MAX_ROWS", 2000)))
     if export_format in _PUBLICATION_EXPORT_FORMATS:
-        max_rows = max(1, int(getattr(settings, "PUBLICATION_EXPORT_MAX_ROWS", 2000)))
         export_qs = (
             items.select_related(None)
             .select_related("publication", "publication__journal")
@@ -1493,6 +1499,9 @@ def publications(request):
             audit, request.user, "publication.export", request.user, format=export_format, count=len(export_items)
         )
         return export_response(export_items, export_format, user=request.user)
+    navigation = ResultList(request)
+    if request.method == "GET" and (moved := navigation.relocate(items)):
+        return moved
     summary_rows = list(
         items.annotate(
             resolved_journal=Coalesce(
@@ -1790,6 +1799,7 @@ def publications(request):
     paginator.__dict__["count"] = sum(row["total"] for row in summary_rows)
     page_obj = paginator.get_page(request.GET.get("page"))
     page_items = list(page_obj.object_list)
+    navigation.attach(page_items, page=page_obj)
     active_tag_key_set = set(parsed_tags)
     for item in page_items:
         item.is_starred = bool(getattr(item, "_is_starred", False))
@@ -1845,6 +1855,8 @@ def publications(request):
         {
             "page_obj": page_obj,
             "publications_url": reverse("publications"),
+            "export_max_rows": max_rows,
+            "publication_selection_limit": _PUBLICATION_SELECTION_LIMIT,
             "filters": params,
             "filter_query": filter_query,
             "current_filter_query": clean_filter_qs,
@@ -1956,6 +1968,8 @@ def publications_citations(request):
         ordered_mats = [mat]
     else:
         ids_list = parse_compile_ids(request.GET.getlist("ids"))
+        if len(ids_list) > MAX_COMPILATION_ITEMS:
+            return JsonResponse({"ok": False, "error": f"每批最多选择 {MAX_COMPILATION_ITEMS} 篇成果。"}, status=400)
         if ids_list:
             mats_by_id = {m.pk: m for m in qs.filter(pk__in=ids_list)}
             ordered_mats = [mats_by_id[mid] for mid in ids_list if mid in mats_by_id]
@@ -2052,6 +2066,12 @@ def compile_publications(request):
     src = request.POST if request.method == "POST" else request.GET
     params = _parse_publication_filter_params(request, data=src)
     ids_list = parse_compile_ids(src.getlist("ids") if hasattr(src, "getlist") else src.get("ids"))
+    if len(ids_list) > MAX_COMPILATION_ITEMS:
+        return HttpResponse(
+            f"每批最多选择 {MAX_COMPILATION_ITEMS} 篇成果，请返回成果库分批选择。",
+            status=400,
+            content_type="text/plain; charset=utf-8",
+        )
     raw_ids_str = ",".join(str(pid) for pid in ids_list)
     raw_format = strip_nul(src.get("format") or "bibtex").strip().lower()
     selected_format = raw_format if raw_format in VALID_COMPILE_CITATION_FORMATS else "bibtex"
@@ -2072,8 +2092,7 @@ def compile_publications(request):
 
     download_flag = strip_nul(str(request.GET.get("download") or "")).strip().lower() in {"1", "true"}
     if request.method == "GET" and not download_flag:
-        preview_items = list(items[: MAX_COMPILATION_ITEMS + 1])
-        summary = estimate_compilation_summary(preview_items)
+        summary = estimate_compilation_summary(items)
         filter_query = urlencode(active_filters)
         quick_params = dict(active_filters)
         if selected_format != "bibtex":

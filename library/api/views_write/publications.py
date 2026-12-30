@@ -377,8 +377,8 @@ def _publications_import_bib_view(request):
         entry_dict["matched_pdf"] = (
             {
                 "pdf_index": match_info["pdf_index"],
-                "filename": pdf_signals[match_info["pdf_index"]].get("filename", ""),
-                "match_type": match_info.get("match_type", ""),
+                "filename": match_info["original_name"],
+                "match_type": match_info["method"],
                 "score": match_info.get("score", 0.0),
             }
             if match_info

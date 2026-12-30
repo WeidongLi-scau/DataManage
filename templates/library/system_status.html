@@ -3,7 +3,7 @@
 {% block extra_css %}<link rel="stylesheet" href="{% static 'library/css/manage.css' %}">{% endblock %}
 {% block extra_js %}<script src="{% static 'library/js/table-filter.js' %}" defer></script>{% endblock %}
 {% block content %}
-{% if request.user.is_staff or request.user.is_superuser or can_manage_any_group %}
+{% if is_unrestricted_staff or can_manage_any_group %}
   {% url 'management_home' as sys_back_url %}
   {% if is_auditor %}
     {% include 'library/partials/page_header.html' with header_title="系统状态" header_badge_text="安全审计只读视图" header_badge_class="status-word neutral" header_ghost_url=sys_back_url header_ghost_label="返回管理首页" %}
@@ -18,6 +18,23 @@
     {% include 'library/partials/page_header.html' with header_title="系统状态" header_ghost_url=sys_back_url header_ghost_label="返回首页" %}
   {% endif %}
 {% endif %}
+
+<section class="storage-summary-strip" aria-label="处理与恢复">
+  {% if queue_mode == 'sync' %}
+    <span>同步处理 · 未启用异步队列</span>
+  {% elif not redis_available %}
+    <a href="#queue-health">队列暂不可达，检查 Redis 连接</a>
+  {% else %}
+    {% if not rq_worker_count %}<a href="#queue-health">尚无在线 Worker，检查后台进程</a>{% endif %}
+    {% for queue, minutes in rq_wait_minutes.items %}
+      <span>{{ queue }} · {% if minutes is not None %}队首已等待 {{ minutes }} 分钟{% else %}等待时间未知{% endif %}</span>
+    {% endfor %}
+    <a href="#rq-dlq">失败任务 {{ rq_failed_job_count|default_if_none:"未知" }}</a>
+  {% endif %}
+  {% if failed_versions %}<a href="#failed-versions">解析失败 {{ failed_count }} 个</a>{% endif %}
+  <a href="#backup-health">{% if not backup_status %}备份状态未知{% else %}备份 {{ backup_status.timestamp|default:"时间未知" }} · {% if not backup_status.ok %}校验异常{% elif backup_status.age_hours is None %}时间待核对{% elif backup_status.is_stale %}已过期{% else %}校验通过{% endif %}{% endif %}</a>
+</section>
+{% if restricted_role %}<p class="muted">项目、资料和版本统计仅含当前可见内容。磁盘、后台队列及备份反映整站状态。</p>{% endif %}
 
 {% if low_disk %}
   <div class="alert warning status-alert"><span>可用磁盘空间低于 2 GB，请尽快清理或扩容，并定期验证离线数据备份。</span></div>
@@ -70,8 +87,8 @@
         <span class="processing-pill failed">{{ failed_count }} 个解析失败</span>
       {% endif %}
     </div>
-    <span>排队或处理中{% if not failed_count %} · 0 个解析失败{% endif %}{% if queue_mode == 'async' and redis_available %} · 队列积压 {{ rq_queue_depth }}（OCR {{ rq_ocr_queue_depth }} · 检索 {{ rq_search_queue_depth }} · 通知 {{ rq_notifications_queue_depth }} · 失败 {{ rq_failed_job_count }}）{% endif %}</span>
-    {% if failed_count %}
+    <span>排队或处理中{% if not failed_count %} · 0 个解析失败{% endif %}{% if queue_mode == 'async' and redis_available %} · 处理队列积压 {{ rq_queue_depth|default_if_none:"未知" }}{% endif %}</span>
+    {% if failed_versions %}
       <a class="table-action" href="#failed-versions">查看失败记录</a>
     {% endif %}
   </article>
@@ -104,7 +121,7 @@
       {% if search_enabled %}
         {% if meili_circuit.is_open %}
           <span class="processing-pill failed">异常保护已触发（约 {{ meili_circuit.retry_after_seconds }} 秒后恢复 · 连续失败 {{ meili_circuit.failure_count }} 次）</span>
-        {% else %}
+        {% elif search_available %}
           <span class="status-word ok">连接状态正常{% if meili_circuit.failure_count %}（近期异常 {{ meili_circuit.failure_count }}/{{ meili_circuit.threshold }}）{% endif %}</span>
         {% endif %}
       {% endif %}
@@ -138,7 +155,7 @@
       </div>
     {% endif %}
   </article>
-  <article class="service-health-card">
+  <article class="service-health-card" id="queue-health">
     <div class="service-health-head">
       <h2>异步处理引擎</h2>
       <span class="processing-pill {% if queue_mode == 'sync' %}ready{% elif redis_available %}ready{% else %}failed{% endif %}">
@@ -154,11 +171,11 @@
     </p>
     {% if queue_mode == 'async' %}
       <div class="service-telemetry">
-        <span>处理队列 (default) <strong class="tabular">{{ rq_queue_depth }}</strong></span>
-        <span>OCR 队列 (ocr) <strong class="tabular">{{ rq_ocr_queue_depth }}</strong></span>
-        <span>索引队列 (search) <strong class="tabular">{{ rq_search_queue_depth }}</strong></span>
-        <span>通知队列 (notifications) <strong class="tabular">{{ rq_notifications_queue_depth }}</strong></span>
-        <span>失败任务 (failed) <strong class="tabular">{{ rq_failed_job_count }}</strong></span>
+        <span>处理队列 (default) <strong class="tabular">{{ rq_queue_depth|default_if_none:"未知" }}</strong></span>
+        <span>OCR 队列 (ocr) <strong class="tabular">{{ rq_ocr_queue_depth|default_if_none:"未知" }}</strong></span>
+        <span>索引队列 (search) <strong class="tabular">{{ rq_search_queue_depth|default_if_none:"未知" }}</strong></span>
+        <span>通知队列 (notifications) <strong class="tabular">{{ rq_notifications_queue_depth|default_if_none:"未知" }}</strong></span>
+        <span>失败任务 (failed) <strong class="tabular">{{ rq_failed_job_count|default_if_none:"未知" }}</strong></span>
       </div>
     {% endif %}
   </article>
@@ -192,13 +209,13 @@
       {% endif %}
     </div>
   </article>
-  <article class="service-health-card">
+  <article class="service-health-card" id="backup-health">
     <div class="service-health-head">
       <h2>最近数据备份</h2>
       {% if backup_status %}
         <span class="processing-pill {% if backup_status.ok and not backup_status.is_stale %}ready{% else %}failed{% endif %}">
           {% if backup_status.ok %}
-            {% if backup_status.is_stale %}校验通过（已过期）{% else %}校验通过{% endif %}
+            {% if backup_status.age_hours is None %}时间待核对{% elif backup_status.is_stale %}校验通过（已过期）{% else %}校验通过{% endif %}
           {% else %}
             校验异常
           {% endif %}
@@ -208,7 +225,9 @@
       {% endif %}
     </div>
     {% if backup_status %}
-      {% if backup_status.is_stale %}
+      {% if backup_status.age_hours is None %}
+        <p class="muted">备份时间缺失或无效，请核对宿主机备份状态文件。</p>
+      {% elif backup_status.is_stale %}
         <div class="alert warning status-alert" role="status">
           <span>
             最近备份已超过 {{ backup_status.stale_threshold_hours }} 小时阈值{% if backup_status.age_hours is not None %}（距今 <strong class="tabular">{{ backup_status.age_hours }}</strong> 小时）{% endif %}，请尽快核查宿主机定时备份任务。
@@ -284,10 +303,10 @@
   </article>
 </section>
 
-<section class="manage-panel status-panel" aria-labelledby="group-storage-caption">
+<section class="manage-panel status-panel" aria-labelledby="group-storage-heading">
   <div class="table-toolbar">
     <div>
-      <h2>存储空间分布与冗余清理</h2>
+      <h2 id="group-storage-heading">存储空间分布与冗余清理</h2>
       {% if orphan_cached_at %}
         <p class="muted table-count">缓存扫描时间：<span class="tabular">{{ orphan_cached_at_display|default:orphan_cached_at }}</span></p>
       {% endif %}
@@ -354,9 +373,9 @@
 </section>
 
 {% if queue_mode == 'async' %}
-  <section id="rq-dlq" class="manage-panel status-panel" aria-labelledby="rq-dlq-caption">
+  <section id="rq-dlq" class="manage-panel status-panel" aria-labelledby="rq-dlq-heading">
     <div class="table-toolbar">
-      <h2>后台失败任务（{{ rq_failed_job_count }}）</h2>
+      <h2 id="rq-dlq-heading">后台失败任务（{{ rq_failed_job_count|default_if_none:"未知" }}）</h2>
     </div>
     {% if rq_dlq_jobs %}
       <div class="table-wrap" tabindex="0" role="region" aria-labelledby="rq-dlq-caption">
@@ -429,6 +448,8 @@
           </tbody>
         </table>
       </div>
+    {% elif rq_failed_job_count is None or rq_failed_job_count %}
+      <p class="muted">暂未取得失败任务明细，请检查 Redis 和 Worker 日志，恢复连接后刷新。</p>
     {% else %}
       <div class="empty-state">
         <strong>暂无失败任务</strong>
@@ -468,7 +489,7 @@
               <td data-label="错误说明">{{ version.error_message|friendly_error|default:'—' }}</td>
               <td data-label="操作">
                 <div class="table-actions">
-                  {% if can_manage_system %}
+                  {% if is_unrestricted_staff %}
                     <form method="post" action="{% url 'retry_processing' version.material_id version.pk %}" class="inline-action-form">
                       {% csrf_token %}
                       <button type="submit" class="button sm secondary">重试</button>

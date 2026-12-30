@@ -10,7 +10,7 @@
   <script src="{% static 'library/js/directory.js' %}" defer></script>
 {% endblock %}
 {% block content %}
-<header class="page-heading page-header">
+<header class="page-heading page-header directory-header">
   <div class="page-header-main">
     <div class="directory-heading-title">
       <h1>{{ group.name }}</h1>
@@ -29,9 +29,9 @@
       <a class="button secondary" href="{% url 'project_files' group.pk %}{% if folder %}?folder={{ folder.pk }}{% endif %}">文件清单</a>
     {% endif %}
     {% if can_manage_group %}
-      <a class="button secondary" href="{% url 'group_membership_manage' group.pk %}">成员与权限管理</a>
+      <a class="button secondary" href="{% url 'group_membership_manage' group.pk %}">成员与权限</a>
     {% endif %}
-    <a class="button ghost" href="{% url 'projects' %}">返回项目列表</a>
+    <a class="button ghost" href="{% url 'projects' %}">项目列表</a>
   </div>
 </header>
 <nav class="directory-breadcrumb" aria-label="当前位置">
@@ -44,7 +44,7 @@
 <div class="directory-layout-shell">
 <div class="directory-layout" data-tree-size="default">
   <aside id="directory-sidebar-panel" class="directory-sidebar">
-    <details class="directory-tree-disclosure" data-mobile-tree open>
+    <details class="directory-tree-disclosure" data-mobile-tree>
       <summary class="directory-tree-mobile-summary">
         <span>项目目录树</span>
         <span class="muted">{{ folder.name|default:'项目根目录' }}</span>
@@ -125,7 +125,7 @@
           {% endif %}
         {% endif %}
         {% if can_publish or can_create or folder or can_apply_templates %}
-        <details class="responsive-tools folder-options" data-responsive-tools open>
+        <details class="responsive-tools folder-options" data-responsive-tools>
           <summary class="button secondary">目录操作</summary>
           <div class="directory-toolbar">
         {% if can_publish %}
@@ -183,7 +183,7 @@
           </details>
         {% endif %}
           </div>
-          {% if not deliverable_missing_count and not template_preview and not has_bound_templates %}
+          {% if not deliverable_missing_count and not template_preview and not template_error and not has_bound_templates %}
             {% include "library/partials/directory_governance.html" %}
           {% endif %}
         </details>
@@ -198,19 +198,18 @@
       <button type="button" class="button sm secondary" data-drop-retry hidden>重试</button>
     </div>
 
-    {% if deliverable_missing_count or template_preview or has_bound_templates %}
+    {% if deliverable_missing_count or template_preview or template_error or has_bound_templates %}
       {% include "library/partials/directory_governance.html" %}
     {% endif %}
 
     {% if deliverable_progress and deliverable_progress.total_required %}
       <section class="deliverable-checklist-bar" aria-label="必交目录交付进度">
-        <div class="deliverable-checklist-head">
-          <label class="deliverable-checklist-label" for="dir-deliverable-progress">必交交付目录进度</label>
-          <span class="deliverable-checklist-stats tabular">已完成 {{ deliverable_progress.completed_required }} / {{ deliverable_progress.total_required }} 项（{{ deliverable_progress.percent }}%）</span>
-        </div>
-        <progress id="dir-deliverable-progress" class="deliverable-progress{% if deliverable_progress.completed_required == deliverable_progress.total_required %} is-complete{% endif %}" max="{{ deliverable_progress.total_required }}" value="{{ deliverable_progress.completed_required }}"></progress>
         <details class="deliverable-checklist-details">
-          <summary class="deliverable-checklist-summary">查看必交交付项清单（{{ deliverable_progress.total_required }} 项）</summary>
+          <summary class="deliverable-checklist-summary">
+            必交目录清单 · 已完成 {{ deliverable_progress.completed_required }} / {{ deliverable_progress.total_required }} 项（{{ deliverable_progress.percent }}%）
+          </summary>
+          <progress aria-label="必交目录进度" class="deliverable-progress{% if deliverable_progress.completed_required == deliverable_progress.total_required %} is-complete{% endif %}" max="{{ deliverable_progress.total_required }}" value="{{ deliverable_progress.completed_required }}"></progress>
+          <p class="muted">仅统计目录内有无资料，单份资料还需在科研档案中核对交付。</p>
           <ul class="deliverable-checklist-list">
             {% for d_item in deliverable_progress.items %}
               <li class="deliverable-checklist-item">
@@ -233,7 +232,7 @@
       </section>
     {% endif %}
 
-    <details class="responsive-tools directory-options" data-responsive-tools open{% if query or scope != 'subtree' or sort_key != '-updated_at' %} data-keep-open="1"{% endif %}>
+    <details class="responsive-tools directory-options" data-responsive-tools{% if query or scope != 'subtree' or sort_key != '-updated_at' %} open data-keep-open="1"{% endif %}>
       <summary class="button secondary">搜索与排序{% if query or scope != 'subtree' or sort_key != '-updated_at' %} · 已调整{% endif %}</summary>
     <form method="get" action="{% if folder %}{% url 'folder_browse' group.pk folder.pk %}{% else %}{% url 'folder_root' group.pk %}{% endif %}" class="directory-search">
       <label for="directory-query">搜索文件或文件夹<input id="directory-query" name="q" type="search" value="{{ query }}" placeholder="标题、说明、标签或正文…"></label>
@@ -268,10 +267,10 @@
       {% csrf_token %}
       {% if folder_page_obj.object_list %}
         <div class="results-head folder-results-head" data-js-only>
-          <label class="select-all-inline"><input type="checkbox" data-select-folders> 全选本页文件夹（{{ folder_page_obj.paginator.count }}）</label>
+          <label class="select-all-inline"><input type="checkbox" data-select-folders> 全选本页文件夹（{{ folder_page_obj.object_list|length }}）</label>
         </div>
         <div class="directory-toolbar folder-batch-toolbar" data-folder-batch-toolbar>
-          <span class="batch-selection-count" data-folder-selection-count role="status">已选 0 个文件夹</span>
+          <span class="batch-selection-count" data-folder-selection-count data-js-only role="status">已选 0 个文件夹</span>
           <label class="archive-export-inline"><input type="checkbox" name="include_manifest" value="1"> MANIFEST.json</label>
           <label class="archive-export-inline"><input type="checkbox" name="include_bib" value="1"> references.bib</label>
           <button class="button sm secondary" name="operation" value="download" type="submit">下载所选</button>
@@ -315,7 +314,7 @@
       <form method="post" action="{% url 'bulk_materials' %}" class="bulk-select-form" id="directory-materials-form">
         {% csrf_token %}
         <div class="results-head">
-          <label class="select-all-inline" data-js-only><input type="checkbox" data-select-page> 全选本页文件（{{ page_obj.paginator.count }}）</label>
+          <label class="select-all-inline" data-js-only><input type="checkbox" data-select-page> 全选本页文件（{{ page_obj.object_list|length }}）</label>
         </div>
         <div class="bulk-selection-toolbar" data-sticky-bar>
           <span class="bulk-bar-count" data-selection-count role="status">已选 0 项</span>

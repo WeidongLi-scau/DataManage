@@ -309,6 +309,38 @@ class TrackEResearchStatsAndHtmlTests(TestCase):
             refreshed = build_research_stats(self.user)
             self.assertEqual(refreshed["overview"]["total_publications"], 3)
 
+    @override_settings(TESTING=False, RESEARCH_STATS_CACHE_TTL=900)
+    def test_warm_stats_do_not_cross_roles_or_token_scope(self):
+        from library.services.stats import StatsGroupNotFoundError
+
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        token, _ = PersonalAccessToken.create_token(
+            user=self.user, name="one-project", scopes=["read"], allowed_groups=[self.groups[0][0]]
+        )
+        bump_facet_catalog_version()
+        self.assertEqual(build_research_stats(self.user)["overview"]["total_publications"], 3)
+        build_research_stats(self.user, group_id=self.secret_grp.pk)
+        self.assertEqual(build_research_stats(self.user, token=token)["overview"]["total_publications"], 1)
+        with self.assertRaises(StatsGroupNotFoundError):
+            build_research_stats(self.user, group_id=self.secret_grp.pk, token=token)
+
+        for staff, role in (
+            (False, UserAccountState.SecurityRole.STANDARD),
+            (True, UserAccountState.SecurityRole.AUDITOR),
+            (True, UserAccountState.SecurityRole.OPS_ADMIN),
+        ):
+            with self.subTest(staff=staff, role=role):
+                self.user.is_staff = staff
+                self.user.save(update_fields=["is_staff"])
+                UserAccountState.objects.filter(user=self.user).update(security_role=role)
+                current = User.objects.get(pk=self.user.pk)
+                with self.assertRaises(StatsGroupNotFoundError):
+                    build_research_stats(current, group_id=self.secret_grp.pk)
+                visible = build_research_stats(current)
+                self.assertEqual(visible["overview"]["total_publications"], 2)
+                self.assertNotIn(self.secret_grp.pk, {group["id"] for group in visible["groups"]})
+
     def test_stats_web_api_acl_pat_csp_and_aria_current_parity(self):
         self.client.force_login(self.user)
         stats_resp = self.client.get(reverse("research_stats"))

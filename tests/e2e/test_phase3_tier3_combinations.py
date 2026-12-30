@@ -46,7 +46,7 @@ def _extract_home_titles(html_text: str) -> list[str]:
     return [
         html.unescape(re.sub(r"</?mark[^>]*>", "", t))
         for t in re.findall(
-            r'<a class="material-title" href="/materials/\d+/">(.*?)</a>',
+            r'<a class="material-title" href="/materials/\d+/(?:\?origin=[\w.:-]+)?">(.*?)</a>',
             html_text,
             flags=re.DOTALL,
         )
@@ -54,7 +54,10 @@ def _extract_home_titles(html_text: str) -> list[str]:
 
 
 def _extract_pub_titles(html_text: str) -> list[str]:
-    return [html.unescape(t) for t in re.findall(r'<li><div><a href="/materials/\d+/">([^<]+)</a>', html_text)]
+    return [
+        html.unescape(t)
+        for t in re.findall(r'<li><div><a href="/materials/\d+/\?origin=[\w.:-]+">([^<]+)</a>', html_text)
+    ]
 
 
 def _subprocess_manage_env(
@@ -573,7 +576,7 @@ if (!starredLinks.includes("notes") || !starredLinks.includes("slides")) {
 // Open .md from /workspace/starred/
 await Promise.all([
   page.waitForNavigation({ waitUntil: "load" }),
-  page.click(`.workspace-material-card a.material-title[href="/materials/${payload.mdId}/"]`),
+  page.click(`.workspace-material-card a.material-title[href^="/materials/${payload.mdId}/"]`),
 ]);
 await helpers.waitForPageReady(page);
 const mdPreviewText = await page.locator(".markdown-preview").textContent();
@@ -592,7 +595,7 @@ if (!mdExtractedVisible || !mdExtractedText.includes("T3P302_MD_TOKEN")) {
 await helpers.gotoReady(page, `${payload.baseUrl}/workspace/starred/`);
 await Promise.all([
   page.waitForNavigation({ waitUntil: "load" }),
-  page.click(`.workspace-material-card a.material-title[href="/materials/${payload.pptxId}/"]`),
+  page.click(`.workspace-material-card a.material-title[href^="/materials/${payload.pptxId}/"]`),
 ]);
 await helpers.waitForPageReady(page);
 const hasPdfFrame = (await page.locator('[data-preview-panel="original"] iframe').count()) === 1;

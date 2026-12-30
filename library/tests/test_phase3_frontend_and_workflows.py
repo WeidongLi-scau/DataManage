@@ -403,7 +403,10 @@ class Phase3JsModularAndCsrfTests(TestCase):
             self.assertIn(export_name, app_core_js)
 
         self.assertIn("window.TeamInfoCore", app_core_js)
-        self.assertIn("document.hidden", app_core_js)
+        poll_module = (js_dir / "status-polling.mjs").read_text(encoding="utf-8")
+        self.assertIn("import(pollModule)", app_core_js)
+        self.assertIn("document.hidden", poll_module)
+        self.assertIn("CSS.escape", poll_module)
         self.assertIn("CSS.escape", app_core_js)
         for js_path in sorted(js_dir.glob("*.js")):
             self.assertNotIn(

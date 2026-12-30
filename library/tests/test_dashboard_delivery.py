@@ -181,3 +181,33 @@ class DashboardDeliveryTests(TestCase):
             )
         obj = delivery_queue(self.member, self.project, "complete").first()
         self.assertIn("extracted_text", obj.current_version.get_deferred_fields())
+
+    def test_check_density_crosses_batch_boundary_without_per_record_queries(self):
+        items = [self.item(f"条目 {i}") for i in range(302)]
+        get_security_role(self.member)
+        for checked in (0, 151, 302):
+            with self.subTest(checked=checked):
+                for obj in items[max(0, checked - 151) : checked]:
+                    self.version(obj)
+                    self.check(obj, "final")
+                    self.check(obj, "source")
+                with CaptureQueriesContext(connection) as queries:
+                    summary = delivery_summary(self.member, self.project)
+                self.assertEqual(summary["complete"], checked)
+                self.assertEqual(summary["unchecked"], len(items) - checked)
+                self.assertEqual(summary["missing"], len(items) - checked)
+                self.assertLessEqual(len(queries), 4 + 2 * ((checked + 299) // 300))
+                self.assertFalse(any("extracted_text" in q["sql"] for q in queries))
+        # A later gap on either side of the batch boundary supersedes the earlier checks.
+        for item in items[299:301]:
+            DeliveryCheck.objects.create(
+                material=item,
+                version=item.current_version,
+                kind="source",
+                required=True,
+                gap=True,
+                checked_by=self.member,
+                fingerprint=fingerprint(item),
+            )
+        self.assertCountEqual(delivery_queue(self.member, self.project, "gap"), items[299:301])
+        self.assertEqual(delivery_summary(self.member, self.project)["complete"], 300)

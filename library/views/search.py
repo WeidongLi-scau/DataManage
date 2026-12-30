@@ -80,6 +80,7 @@ from ..services.material_query import (
     PagedSearchPaginator as _PagedSearchPaginator,
 )
 from ..services.ocr import OCR_IMAGE_EXTENSIONS
+from ..services.result_navigation import ResultList, clean_filters
 from ..services.search import (
     DEFAULT_ACADEMIC_SYNONYMS,
     build_search_snippet,
@@ -92,6 +93,7 @@ from ..services.search import (
     seed_default_synonyms,
     sync_search_settings_safe,
 )
+from ..services.search.match_labels import label_page_matches, passage_match, synonym_terms
 from ..services.search.passages import (
     _PDF_PREVIEWED_OFFICE_EXTENSIONS,
     fetch_extracted_text_windows_and_matched_pages,
@@ -309,8 +311,7 @@ def _hydrate_material_rows(page_rows, *, folder_map=None):
 
 
 def _remove_filter_url(request, keys_to_remove):
-    params = request.GET.copy()
-    params.pop("page", None)
+    params = clean_filters(request.GET)
     for key in keys_to_remove:
         params.pop(key, None)
     encoded = params.urlencode()
@@ -319,8 +320,7 @@ def _remove_filter_url(request, keys_to_remove):
 
 
 def _toggle_tag_url(request, tag_name: str, active_display_tags: list[str], *, base_url: str) -> str:
-    params = request.GET.copy()
-    params.pop("page", None)
+    params = clean_filters(request.GET)
     params.pop("tag", None)
     params.pop("tags", None)
     target_cf = tag_name.casefold()
@@ -336,8 +336,7 @@ def _toggle_tag_url(request, tag_name: str, active_display_tags: list[str], *, b
 
 
 def _build_view_url(request, target_view: str, *, base_url: str) -> str:
-    params = request.GET.copy()
-    params.pop("page", None)
+    params = clean_filters(request.GET)
     if target_view == "list":
         params.pop("view", None)
     else:
@@ -564,6 +563,7 @@ def home(request):
     valid_record_type = record_type if record_type in dict(Material.RecordType.choices) else ""
     home_url = reverse("home")
 
+    navigation = ResultList(request)
     if view_mode == "passages":
         if (folder_id and not selected_folder) or unauthorized_group or unauthorized_collection:
             mat_qs = accessible_materials(request.user, allowed_group_ids=allowed_group_ids).none()
@@ -655,14 +655,18 @@ def home(request):
                 if mid is not None:
                     doc_hit_counts[mid] = doc_hit_counts.get(mid, 0) + 1
 
-            q_qs = urlencode({"q": query, "results": request.GET.urlencode()})
+            q_qs = urlencode(
+                {"q": query, "results": clean_filters(request.GET, (*navigation.filters, "page")).urlencode()}
+            )
+            synonyms = synonym_terms(query) if raw_hits else ()
             prev_mid = None
             for hit in raw_hits:
                 mid = hit["material_id"]
                 mat = hydrated_mats_by_id.get(mid)
                 detail_url = reverse("material_detail", args=[mid])
                 page_num = hit.get("page_number")
-                anchor = f"#page={page_num}" if page_num is not None else "#sec-preview"
+                # Native PDF fallback needs the page on the server too.
+                anchor = f"&page={page_num}#page={page_num}" if page_num is not None else "#sec-preview"
                 vis_groups = visible_groups_by_mat.get(mid, [])
 
                 ext_key = ext_badge_key(mat)
@@ -695,13 +699,18 @@ def home(request):
                 is_doc_group_start = (not same_doc_prev) and doc_page_hit_count > 1
                 prev_mid = mid
 
+                highlighted, synonym = passage_match(hit.get("snippet", ""), query, synonyms)
                 passage_hits.append(
                     {
                         **hit,
                         "material_title": hit.get("title", ""),
                         "highlighted_title": highlight_text(hit.get("title", ""), query),
-                        "highlighted_snippet": highlight_text(hit.get("snippet", ""), query),
-                        "detail_url": detail_url,
+                        "highlighted_snippet": highlighted,
+                        "matched_synonym": synonym,
+                        "version_number": mat.current_version.version_number
+                        if mat and mat.current_version_id
+                        else None,
+                        "detail_url": f"{detail_url}?{q_qs}&hit={len(passage_hits) + 1}",
                         "jump_url": f"{detail_url}?{q_qs}&hit={len(passage_hits) + 1}{anchor}",
                         "preview_url": preview_url,
                         "can_preview": can_prev,
@@ -883,6 +892,8 @@ def home(request):
                 results = apply_material_queryset_sort(results, sort)
 
         if page_obj is None:
+            if moved := navigation.relocate(results):
+                return moved
             if isinstance(results, list):
                 paginator = Paginator(results, 20)
                 page_obj = paginator.get_page(request.GET.get("page"))
@@ -933,6 +944,7 @@ def home(request):
                 hydrated = _hydrate_material_rows(page_rows, folder_map=folder_map)
                 page_obj = _PagedSearchPage(hydrated, page_num, paginator)
         page_items = list(page_obj.object_list)
+        navigation.attach(page_items, page=page_obj)
         if page_items and request.user.is_authenticated:
             starred_ids = set(
                 StarredMaterial.objects.filter(
@@ -988,6 +1000,8 @@ def home(request):
                 )
                 item.search_snippet = snippet
                 item.search_snippet_source = source_label
+            if search_meta.get("backend") != "meilisearch":
+                label_page_matches(page_items, query)
         for item in page_items:
             item.ext_data = ext_badge_key(item)
             item.ext_badge = ext_badge_label(item)
@@ -1010,13 +1024,13 @@ def home(request):
                 item.thumb_kind = "bib"
             else:
                 item.thumb_kind = "file"
-            item.detail_url = reverse("material_detail", args=[item.pk])
             matched_info = matched_pages_map.get(item.current_version_id) if item.current_version_id else None
             if matched_info:
                 item.matched_page = matched_info["matched_page"]
                 item.matched_page_count = matched_info["matched_page_count"]
                 item.matched_pages = matched_info["matched_pages"]
-                item.matched_detail_url = f"{item.detail_url}?{urlencode({'q': query})}#page={item.matched_page}"
+                matched_params = urlencode({"q": query, "page": item.matched_page})
+                item.matched_detail_url = f"{item.detail_url}&{matched_params}#page={item.matched_page}"
             else:
                 item.matched_page = None
                 item.matched_page_count = 0
@@ -1100,8 +1114,7 @@ def home(request):
                 )
             )
 
-    pagination_params = request.GET.copy()
-    pagination_params.pop("page", None)
+    pagination_params = navigation.filters
     categories = list(MaterialCategory.objects.filter(is_active=True))
     uploaders, extensions, default_contextual_facets = _home_facets(request, allowed_group_ids)
 
@@ -1420,6 +1433,7 @@ def home(request):
         "record_type_choices": Material.RecordType.choices,
         "sort": sort,
         "sort_filter": sort,
+        "selected_sort": raw_sort if raw_sort in MATERIAL_SORT_KEYS else "",
         "view_mode": view_mode,
         "view_list_url": _build_view_url(request, "list", base_url=home_url),
         "view_card_url": _build_view_url(request, "card", base_url=home_url),

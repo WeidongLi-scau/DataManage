@@ -289,9 +289,11 @@ try {
     const activeId = trig?.getAttribute("aria-activedescendant");
     return activeId ? document.getElementById(activeId)?.dataset.value : null;
   });
-  if (homeActive !== "-created_at") {
-    throw new Error(`Expected Home to activate first sort option, got ${homeActive}`);
+  if (homeActive !== "") {
+    throw new Error(`Expected Home to activate automatic sorting, got ${homeActive}`);
   }
+  // Step through explicit latest upload to earliest upload, then exercise Space and ArrowUp.
+  await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Space");
   const afterSpace = await page.evaluate(() => ({
@@ -463,6 +465,8 @@ try {
     noJsPage.click('button[type="submit"]'),
   ]);
   await noJsPage.goto(`${payload.baseUrl}/`, { waitUntil: "networkidle" });
+  await noJsPage.locator(".search-filters-summary").press("Enter");
+  await noJsPage.locator("[data-mobile-filters][open] #search-group").waitFor();
   const noJsState = await noJsPage.evaluate(() => {
     const wrappers = document.querySelectorAll(".ui-select-wrap, .ui-select-popover").length;
     const grp = document.getElementById("search-group");

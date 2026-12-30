@@ -43,6 +43,40 @@ class ReviewerEntryTests(TestCase):
         self.assertNotContains(page, 'value="archived"')
         self.assertNotContains(page, "data-lifecycle-form")
 
+    def test_focused_queue_keeps_its_kind_through_filters(self):
+        self.item()
+        self.item(assigned_reviewer=None)
+        mine = self.client.get("/workbench/?" + self.queue)
+        self.assertContains(mine, "<h1>待我审阅 · 1</h1>")
+        self.assertContains(mine, 'name="queue" value="reviews"')
+        self.assertContains(mine, f"?focus=1&amp;queue=reviews&amp;project={self.project.pk}&amp;due=none")
+        self.assertNotContains(mine, 'name="materials"')
+        self.client.force_login(self.lead)
+        pending = self.client.get("/workbench/?" + self.queue.replace("reviews", "unassigned_reviews"))
+        self.assertContains(pending, 'name="queue" value="unassigned_reviews"')
+        self.assertContains(pending, 'type="checkbox" name="materials"')
+        self.assertContains(pending, "审阅调度")
+        self.assertContains(pending, "批量指派 / 整理所选")
+
+    def test_workbench_bulk_form_covers_exactly_the_expanded_page(self):
+        import re
+
+        self.client.force_login(self.lead)
+        for i in range(15):
+            self.item(f"未指派 {i}", assigned_reviewer=None)
+        preview = self.client.get("/workbench/")
+        self.assertContains(preview, "待指派 15")
+        self.assertNotContains(preview, 'name="materials"')
+        self.assertContains(preview, "?queue=unassigned_reviews&amp;page=1#wb-unassigned-reviews")
+        pages = []
+        for num, size in ((1, 12), (2, 3)):
+            page = self.client.get("/workbench/", {"queue": "unassigned_reviews", "page": num})
+            self.assertContains(page, f"批量指派 / 整理本页 {size} 份")
+            ids = re.findall(r'name="materials" value="(\d+)"', page.content.decode())
+            self.assertEqual(ids, [str(item.pk) for item in page.context["unassigned_in_review"]])
+            pages.extend(ids)
+        self.assertEqual(len(set(pages)), 15)
+
     def test_ordinary_reviewer_can_act_on_the_actual_notification_and_calendar_url(self):
         material = self.item(assigned_reviewer=None)
         update_material_review_metadata(self.lead, material, assigned_reviewer=self.member.pk)

@@ -1,10 +1,10 @@
 @layer pages {
   /* Personal Workbench & Deliverable Checklist */
   .workbench-summary {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    display: flex;
+    flex-wrap: wrap;
     gap: var(--space-0_5);
-    margin-block-end: var(--space-6);
+    margin-block-end: 0;
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     background: var(--border-subtle);
@@ -12,24 +12,14 @@
     overflow: hidden;
   }
 
-  @media (min-width: 36rem) {
-    .workbench-summary {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-  }
-
-  @media (min-width: 64rem) {
-    .workbench-summary {
-      grid-template-columns: repeat(auto-fit, minmax(8.25rem, 1fr));
-    }
-  }
-
   .workbench-stat {
     display: flex;
-    flex-direction: column;
+    flex: 1 1 calc(50% - var(--space-0_5));
+    align-items: center;
+    justify-content: space-between;
     gap: var(--space-1);
     min-inline-size: 0;
-    padding: var(--space-3) var(--space-4);
+    padding: var(--space-2) var(--space-3);
     border: 0;
     border-radius: 0;
     background: var(--surface);
@@ -78,10 +68,6 @@
     color: var(--bad-ink);
   }
 
-  .workbench-continue-card {
-    margin-block-end: var(--space-5);
-  }
-
   .workbench-continue-list {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -90,34 +76,6 @@
     padding: 0;
     list-style: none;
     min-inline-size: 0;
-  }
-
-  @media (min-width: 48rem) {
-    .workbench-continue-list {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-
-  @media (min-width: 72rem) {
-    .workbench-continue-list {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-  }
-
-  .workbench-continue-item {
-    padding: var(--space-3) var(--space-3);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-md);
-    background: var(--surface-subtle);
-  }
-
-  .workbench-continue-item:first-child {
-    padding-block-start: var(--space-3);
-  }
-
-  .workbench-continue-item:last-child {
-    border-block-end: 1px solid var(--border-subtle);
-    padding-block-end: var(--space-3);
   }
 
   .workbench-resume-badge {
@@ -189,7 +147,7 @@
     color: var(--muted);
     font-size: var(--fs-12);
     text-decoration: none;
-    scroll-margin-block-start: 2rem;
+    scroll-margin-block-start: 4rem;
   }
 
   a.workbench-empty-chip:hover {
@@ -206,7 +164,7 @@
 
   .workbench-card,
   .workbench-empty-chip {
-    scroll-margin-block-start: 2rem;
+    scroll-margin-block-start: 4rem;
   }
 
   .workbench-card:target {
@@ -221,20 +179,115 @@
     font-weight: var(--fw-regular);
   }
 
+  .workbench-heading {
+    align-items: center;
+    margin-block-end: var(--space-3);
+  }
+
+  .workbench-tools {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-3);
+  }
+
+  .workbench-heading + .workbench-tools {
+    margin-block-end: var(--space-3);
+  }
+
   .workbench-grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-5);
+    gap: var(--space-4);
   }
+
+  .workbench-column {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-4);
+  }
+
+  .workbench-column:not(:has(> *)) { display: none; }
+  .workbench-summary:has(.workbench-stat:not(.is-zero)) .workbench-stat.is-zero { display: none; }
+  .workbench-summary .workbench-stat-label { overflow-wrap: anywhere; }
 
   @media (min-width: 54rem) {
     .workbench-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
       align-items: start;
     }
 
+    .workbench-grid:has(.workbench-priority) .workbench-summary {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .workbench-grid:has(.workbench-continue-card) .workbench-summary {
+      display: flex;
+    }
+
+    .workbench-links {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--space-2);
+    }
+
+    .workbench-grid:not(:has(.workbench-priority)) .workbench-overview { grid-column: 1 / -1; }
+    .workbench-grid:has(.workbench-main > *) .workbench-side { grid-column: 2; }
+    .workbench-grid:not(:has(.workbench-main > *)) .workbench-side { grid-column: 1 / -1; }
+
     .workbench-card.is-wide {
       grid-column: 1 / -1;
+    }
+  }
+
+  .workbench-links .button {
+    justify-content: flex-start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    max-inline-size: 100%;
+  }
+
+  .workbench-next {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-1_5);
+    text-decoration: none;
+    color: var(--text);
+  }
+
+  .workbench-next:hover .workbench-item-title {
+    color: var(--accent-ink);
+    text-decoration: underline;
+  }
+
+  .workbench-next .workbench-action {
+    flex: 0 0 auto;
+    max-inline-size: 40%;
+    color: var(--accent-ink);
+    font-size: var(--fs-13);
+    text-align: end;
+  }
+
+  .workbench-item .workbench-item-title {
+    color: var(--text);
+    font-weight: var(--fw-medium);
+  }
+
+  .workbench-item .workbench-item-title:hover { color: var(--accent-ink); }
+
+  @media (pointer: coarse) {
+    .workbench-card a,
+    .workbench-tools a,
+    .workbench-card .button,
+    .workbench-stat {
+      min-block-size: 44px;
+      min-inline-size: 44px;
+    }
+
+    .workbench-card a.workbench-item-title {
+      display: flex;
+      align-items: center;
     }
   }
 
@@ -243,7 +296,7 @@
     flex-direction: column;
     gap: var(--space-3);
     min-inline-size: 0;
-    padding: var(--space-5) var(--space-5);
+    padding: var(--space-4);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     background: var(--surface);
@@ -576,21 +629,5 @@
   a.deliverable-checklist-item-path:hover {
     color: var(--accent-ink);
     text-decoration: underline;
-  }
-}
-
-@layer pages {
-  .workbench-summary:has(.workbench-stat:not(.is-zero)) .workbench-stat.is-zero { display: none; }
-  .workbench-summary:has(.workbench-stat:not(.is-zero)) {
-    grid-template-columns: repeat(auto-fit,minmax(min(100%,8rem),1fr));
-  }
-  .workbench-item .workbench-item-title { color: var(--text); font-weight: var(--fw-medium); }
-  .workbench-item .workbench-item-title:hover { color: var(--accent-ink); }
-  @media (max-width: 36rem) {
-    .workbench-summary:has(.workbench-stat:not(.is-zero)) {
-      display: flex;
-      flex-wrap: wrap;
-    }
-    .workbench-summary .workbench-stat { flex: 1 1 7rem; padding: var(--space-2); }
   }
 }

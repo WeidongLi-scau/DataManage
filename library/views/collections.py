@@ -12,10 +12,11 @@ from ..forms import MaterialCollectionForm
 from ..models import AuditLog, CollectionItem, MaterialCollection, MaterialVersion
 from ..permissions import accessible_collections, accessible_materials, can_manage_collection, manageable_groups
 from ..services.audit import scrub_sensitive_audit_value
-from ..services.exports import build_collection_zip
+from ..services.exports import MAX_COLLECTION_EXPORT_BYTES, MAX_COLLECTION_EXPORT_ITEMS, build_collection_zip
 from ..services.material_ops import BulkOrganizeError, upsert_collection_item
 from ..services.material_query import parse_optional_bool_param
 from ..services.preview import can_preview_version
+from ..services.result_navigation import ResultList
 from ..services.validation import COLLECTION_CURATOR_NOTE_MAX_LENGTH, MAX_DB_INT32, parse_ascii_int, strip_nul
 from ._helpers import _audit
 
@@ -274,6 +275,8 @@ def collection_detail(request, collection_id):
             ver is not None and ver.status != MaterialVersion.Status.FAILED and can_preview_version(ver)
         )
 
+    navigation = ResultList(request, collection=collection.pk)
+    navigation.attach([item.material for item in items] + legacy_only)
     addable_materials = []
     if user_can_manage:
         candidates_qs = accessible_qs.exclude(pk__in=existing_ids | {m.pk for m in legacy_only})
@@ -298,6 +301,8 @@ def collection_detail(request, collection_id):
             "items": items,
             "legacy_materials": legacy_only,
             "total_item_count": len(items) + len(legacy_only),
+            "zip_item_limit": MAX_COLLECTION_EXPORT_ITEMS,
+            "zip_size_limit": MAX_COLLECTION_EXPORT_BYTES,
             "addable_materials": addable_materials,
             "export_collection_url": export_collection_url,
         },

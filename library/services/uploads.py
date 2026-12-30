@@ -1453,7 +1453,11 @@ def get_chunked_upload_status(user, upload_id, *, token=None, is_api: bool = Fal
                 locked.status = ChunkedUploadSession.Status.EXPIRED
                 locked.save(update_fields=["status", "updated_at"])
             session = locked
-    return serialize_chunked_session_status(session, is_api=is_api)
+    payload = serialize_chunked_session_status(session, is_api=is_api)
+    if not is_api:
+        # Folder uploads resolve the final directory from the path saved at initialization.
+        payload["relative_path"] = (session.metadata or {}).get("relative_path") or session.filename
+    return payload
 
 
 def store_chunk(

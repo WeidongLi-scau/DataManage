@@ -23,7 +23,7 @@
         <a href="{% url 'project_files' group.pk %}{% if tab.query %}?{{ tab.query }}{% endif %}"{% if tab.current %} aria-current="true"{% endif %}>{{ tab.label }} <span>{{ tab.count }}</span></a>
       {% endfor %}
     </nav>
-    <details class="inventory-filters" data-compact-filters open>
+    <details class="inventory-filters" data-responsive-tools{% if is_filtered %} open{% endif %}>
       <summary>查找与筛选{% if selected %} · {{ selected.display_path }}{% endif %}{% if filters.q %} · {{ filters.q }}{% endif %}{% if filters.lock or filters.record_type or filters.sort or filters.scope %}（已应用）{% endif %}</summary>
       <form method="get" action="{% url 'project_files' group.pk %}" role="search" aria-label="搜索项目文件" class="inventory-search">
         {% if location != 'all' %}<input type="hidden" name="location" value="{{ location }}">{% endif %}
@@ -98,7 +98,7 @@
         <p class="inventory-note inventory-batch-note">
           {% if not page_obj %}<strong>当前筛选结果已为空，先前勾选的 {{ other_selections|length }} 份仍保留。请在移动前核对。</strong>
           {% elif other_selections %}<strong>其他页已选 {{ other_selections|length }} 份。</strong>{% endif %}
-          翻页保留勾选，每批最多 {{ selection_limit }} 份。更改筛选或离开清单会清空选择。
+          翻页保留勾选，上限 {{ selection_limit }} 份。改筛选或离开清单会清空。
         </p>
       {% endif %}
       <ul class="inventory-list" data-quick-preview-scope aria-label="项目资料">

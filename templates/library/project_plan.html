@@ -19,7 +19,7 @@
   </header>
   <nav class="pp-tabs" aria-label="计划视图">
     {% for key,label in views.items %}
-      <a href="{{ plan_url }}{% if key != 'board' %}?view={{ key }}{% endif %}"{% if view == key and not form and not task %} aria-current="page"{% endif %}>{{ label }}</a>
+      <a href="{{ plan_url }}{% if key != 'board' %}?view={{ key }}{% endif %}"{% if view == key and not form and not task %} aria-current="true"{% endif %}>{{ label }}</a>
     {% endfor %}
     <a href="{% url 'project_report' group.pk %}">周月报 {% ui_icon 'i-arrow-right' %}</a>
   </nav>

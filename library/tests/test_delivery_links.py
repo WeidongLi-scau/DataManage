@@ -13,6 +13,7 @@ from library.models import (
     DeliveryCandidate,
     DeliveryCheck,
     DeliveryFollowUp,
+    Folder,
     GroupMembership,
     Material,
     MaterialRelation,
@@ -80,6 +81,21 @@ class DeliveryLinkTests(TestCase):
 
     def setUp(self):
         self.client.force_login(self.owner)
+
+    def test_supplement_link_only_preselects_a_writable_record_folder(self):
+        self.report.groups.add(self.private)
+        folder = Folder.objects.create(group=self.private, name="只在另一个项目归档")
+        self.report.folder = folder
+        self.report.save()
+        path = f"/research/materials/{self.report.pk}/"
+        self.assertContains(self.client.get(path), f'href="/upload/?folder={folder.pk}"')
+        folder.is_locked = True
+        folder.save()
+        self.assertNotContains(self.client.get(path), f'?folder={folder.pk}"')
+        self.client.force_login(self.peer)
+        self.assertNotContains(self.client.get(path), f'?folder={folder.pk}"')
+        GroupMembership.objects.create(group=self.project, user=self.peer, role="viewer")
+        self.assertNotContains(self.client.get(path), ">补交资料</a>")
 
     def test_find_by_title_name_tags_excludes_self_linked_external_and_no_version(self):
         empty = Material.objects.create(title="同名脚本空", uploaded_by=self.owner)

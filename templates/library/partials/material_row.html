@@ -3,9 +3,11 @@
 Unified Material Row (56px default / 44px compact) reused across:
 home, directory, starred, recent, publications, and similar recommendations.
 {% endcomment %}
+{% url 'material_detail' material.pk as direct_detail %}
+{% with row_detail=material.detail_url|default:direct_detail %}
 {% if row_mode == 'publication' %}
 {# Keep literal <li><div><a prefix for Phase 2/3 E2E _extract_pub_titles DOM contract; styled via .pub-list > li #}
-<li><div><a href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>{% if material.publication %}{% if material.publication.author_role_badges %}{% for badge in material.publication.author_role_badges %}<span class="badge-neutral author-role-badge {{ badge.css_class }}">{{ badge.label }}</span>{% endfor %}{% endif %}{% with j=material.publication.journal %}{% if j and j.cas_partition %}<span class="badge-neutral">{{ j.cas_partition }}</span>{% endif %}{% if j and j.ccf_rank %}<span class="badge-neutral">CCF {{ j.ccf_rank }}</span>{% endif %}{% endwith %}{% endif %}
+<li><div><a{% if material.is_result_target %} id="result-target"{% endif %} href="{{ row_detail }}">{{ material.title }}</a>{% if material.publication %}{% if material.publication.author_role_badges %}{% for badge in material.publication.author_role_badges %}<span class="badge-neutral author-role-badge {{ badge.css_class }}">{{ badge.label }}</span>{% endfor %}{% endif %}{% with j=material.publication.journal %}{% if j and j.cas_partition %}<span class="badge-neutral">{{ j.cas_partition }}</span>{% endif %}{% if j and j.ccf_rank %}<span class="badge-neutral">CCF {{ j.ccf_rank }}</span>{% endif %}{% endwith %}{% endif %}
     <div class="material-row-meta meta-line">
       {% if material.publication %}
         <span class="row-meta-item">{{ material.publication.authors|format_authors|default:'作者未填写' }}</span>
@@ -48,15 +50,15 @@ home, directory, starred, recent, publications, and similar recommendations.
       </button>
     </form>
     <button type="button" class="button sm secondary" data-pub-row-copy="gbt" data-material-id="{{ material.pk }}" data-copy-success="已复制 GB/T 7714 引用" aria-label="复制 GB/T 7714：{{ material.title }}" data-js-only>复制 GB/T 7714</button>
-    <button type="button" class="button sm ghost pub-cite-menu-trigger" command="toggle-popover" commandfor="pub-cite-menu-shared" data-popover-trigger="pub-cite-menu-shared" data-material-id="{{ material.pk }}" data-detail-url="{% url 'material_detail' material.pk %}#sec-citations" aria-haspopup="menu" aria-expanded="false" aria-controls="pub-cite-menu-shared" aria-label="更多引用：{{ material.title }}" data-js-only>更多引用 {% ui_icon 'i-chevron-down' %}</button>
-    <a class="button sm ghost" href="{% url 'material_detail' material.pk %}#sec-citations" aria-label="引用：{{ material.title }}" data-no-js-only>引用</a>
+    <button type="button" class="button sm ghost pub-cite-menu-trigger" command="toggle-popover" commandfor="pub-cite-menu-shared" data-popover-trigger="pub-cite-menu-shared" data-material-id="{{ material.pk }}" data-detail-url="{{ row_detail }}#sec-citations" aria-haspopup="menu" aria-expanded="false" aria-controls="pub-cite-menu-shared" aria-label="更多引用：{{ material.title }}" data-js-only>更多引用 {% ui_icon 'i-chevron-down' %}</button>
+    <a class="button sm ghost" href="{{ row_detail }}#sec-citations" aria-label="引用：{{ material.title }}" data-no-js-only>引用</a>
     {% if material.is_previewable %}
-      <a class="icon-button sm" href="{% url 'preview_material' material.pk %}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{% url 'material_detail' material.pk %}" data-download-url="{% url 'download_material' material.pk %}" aria-label="预览：{{ material.title }}" title="预览">{% ui_icon 'i-eye' %}</a>
+      <a class="icon-button sm" href="{% url 'preview_material' material.pk %}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{{ row_detail }}" data-download-url="{% url 'download_material' material.pk %}" aria-label="预览：{{ material.title }}" title="预览">{% ui_icon 'i-eye' %}</a>
     {% endif %}
     {% if material.current_version_id %}
       <a class="icon-button sm" href="{% url 'download_material' material.pk %}" aria-label="下载：{{ material.title }}" title="下载">{% ui_icon 'i-download' %}</a>
     {% endif %}
-    <a class="button sm ghost" href="{% url 'material_detail' material.pk %}">详情<span class="visually-hidden"> {{ material.title }}</span></a>
+    <a class="button sm ghost" href="{{ row_detail }}">详情<span class="visually-hidden"> {{ material.title }}</span></a>
   </div>
 </li>
 {% else %}
@@ -117,11 +119,11 @@ home, directory, starred, recent, publications, and similar recommendations.
     {# Line 1: Title (14/22, 500) + at most 1 non-default status badge #}
     <div class="material-title-row material-row-head">
       {% if row_mode == 'recent' and row_recent_kind == 'personal' and row_entry %}
-        <a class="material-title" href="{% url 'material_detail' material.pk %}{% if row_entry.is_pdf and row_entry.resume_page and row_entry.resume_page > 1 %}?page={{ row_entry.resume_page }}#sec-preview{% endif %}" data-resume-link>{{ material.title }}</a>
+        <a{% if material.is_result_target %} id="result-target"{% endif %} class="material-title" href="{{ row_detail }}{% if row_entry.is_pdf and row_entry.resume_page and row_entry.resume_page > 1 %}&amp;page={{ row_entry.resume_page }}#sec-preview{% endif %}" data-resume-link>{{ material.title }}</a>
       {% elif row_mode == 'home' %}
-        <a class="material-title" href="{{ material.detail_url }}">{{ material.highlighted_title|default:material.title }}</a>
+        <a{% if material.is_result_target %} id="result-target"{% endif %} class="material-title" href="{{ material.detail_url }}">{{ material.highlighted_title|default:material.title }}</a>
       {% else %}
-        <a class="material-title" href="{% url 'material_detail' material.pk %}">{{ material.title }}</a>
+        <a{% if material.is_result_target %} id="result-target"{% endif %} class="material-title" href="{{ row_detail }}">{{ material.title }}</a>
       {% endif %}
 
       {# At most 1 status badge (only for non-default status) #}
@@ -161,6 +163,10 @@ home, directory, starred, recent, publications, and similar recommendations.
       <span class="mobile-ext-badge visually-hidden" data-ext="{% if material.ext_data %}{{ material.ext_data }}{% else %}{{ material|ext_badge_key }}{% endif %}" aria-hidden="true">{% if material.ext_badge %}{{ material.ext_badge }}{% else %}{{ material|ext_badge_label }}{% endif %}</span>
 
       {# Path (already includes project group name; fallback to visible groups when unfiled) #}
+      {% if row_mode == 'home' and material.current_version_id %}
+        <span class="row-meta-item tabular">v{{ material.current_version.version_number }}</span>
+        <span class="row-meta-sep" aria-hidden="true">·</span>
+      {% endif %}
       {% if row_mode == 'home' and material.location_path %}
         <a class="row-meta-path" href="{{ material.location_url }}">{{ material.location_path }}</a>
         <span class="row-meta-sep" aria-hidden="true">·</span>
@@ -282,12 +288,12 @@ home, directory, starred, recent, publications, and similar recommendations.
   <div class="card-actions{% if row_mode == 'directory' %} directory-file-actions{% endif %}" data-row-actions>
     {% if row_mode == 'similar' %}
       {% if material.current_version and material.current_version|can_preview %}
-        <a class="icon-button sm" href="{% url 'preview_material' material.pk %}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{% url 'material_detail' material.pk %}" data-download-url="{% url 'download_material' material.pk %}" aria-label="在线预览：{{ material.title }}" title="快速预览">{% ui_icon 'i-eye' %}</a>
+        <a class="icon-button sm" href="{% url 'preview_material' material.pk %}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{{ row_detail }}" data-download-url="{% url 'download_material' material.pk %}" aria-label="在线预览：{{ material.title }}" title="快速预览">{% ui_icon 'i-eye' %}</a>
       {% endif %}
-      <a class="button sm ghost" href="{% url 'material_detail' material.pk %}" aria-label="查看详情：{{ material.title }}">查看</a>
+      <a class="button sm ghost" href="{{ row_detail }}" aria-label="查看详情：{{ material.title }}">查看</a>
     {% else %}
       {% if material.is_previewable %}
-        <a class="icon-button sm" href="{% if row_mode == 'home' %}{{ material.preview_url }}{% else %}{% url 'preview_material' material.pk %}{% endif %}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{% if row_mode == 'home' %}{{ material.detail_url }}{% else %}{% url 'material_detail' material.pk %}{% endif %}" data-download-url="{% if row_mode == 'home' %}{{ material.download_url }}{% else %}{% url 'download_material' material.pk %}{% endif %}"{% if row_query %} data-quick-preview-query="{{ row_query }}"{% endif %}{% if row_mode == 'home' and material.matched_page %} data-quick-preview-page="{{ material.matched_page }}"{% elif row_mode == 'recent' and row_recent_kind == 'personal' and row_entry and row_entry.is_pdf and row_entry.resume_page and row_entry.resume_page > 1 %} data-quick-preview-page="{{ row_entry.resume_page }}"{% endif %} aria-label="在线预览：{{ material.title }}" title="快速预览 (p)">
+        <a class="icon-button sm" href="{% if row_mode == 'home' %}{{ material.preview_url }}{% else %}{% url 'preview_material' material.pk %}{% endif %}" data-quick-preview data-preview-title="{{ material.title }}" data-detail-url="{{ row_detail }}" data-download-url="{% if row_mode == 'home' %}{{ material.download_url }}{% else %}{% url 'download_material' material.pk %}{% endif %}"{% if row_query %} data-quick-preview-query="{{ row_query }}"{% endif %}{% if row_mode == 'home' and material.matched_page %} data-quick-preview-page="{{ material.matched_page }}"{% elif row_mode == 'recent' and row_recent_kind == 'personal' and row_entry and row_entry.is_pdf and row_entry.resume_page and row_entry.resume_page > 1 %} data-quick-preview-page="{{ row_entry.resume_page }}"{% endif %} aria-label="在线预览：{{ material.title }}" title="快速预览 (p)">
           {% ui_icon 'i-eye' %}
         </a>
       {% endif %}
@@ -312,9 +318,9 @@ home, directory, starred, recent, publications, and similar recommendations.
       {% if row_mode == 'directory' and material.current_version_id %}
         <a class="button sm ghost" href="{% url 'download_material' material.pk %}">下载<span class="visually-hidden"> {{ material.title }}</span></a>
       {% elif row_mode == 'starred' or row_mode == 'recent' %}
-        <a class="card-action" href="{% url 'material_detail' material.pk %}" aria-label="查看详情：{{ material.title }}">查看</a>
+        <a class="card-action" href="{{ row_detail }}" aria-label="查看详情：{{ material.title }}">查看</a>
       {% else %}
-        <a class="button sm ghost" href="{% if row_mode == 'home' %}{{ material.detail_url }}{% else %}{% url 'material_detail' material.pk %}{% endif %}" aria-label="查看详情：{{ material.title }}">查看</a>
+        <a class="button sm ghost" href="{{ row_detail }}" aria-label="查看详情：{{ material.title }}">查看</a>
       {% endif %}
     {% endif %}
   </div>
@@ -324,3 +330,4 @@ home, directory, starred, recent, publications, and similar recommendations.
 </article>
 {% endif %}
 {% endif %}
+{% endwith %}

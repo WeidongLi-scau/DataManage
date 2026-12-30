@@ -655,6 +655,9 @@ class TestC2BibImportArchivesAndPreviews(TrackC2TempMediaMixin, TestCase):
         self.assertTrue(dry_json.get("dry_run"))
         self.assertEqual(dry_json["total_count"], 2)
         self.assertEqual(dry_json["matched_pdf_count"], 1)
+        matched = next(row["matched_pdf"] for row in dry_json["entries"] if row["matched_pdf"])
+        self.assertEqual(matched["filename"], "Fuzzy Title Matching Workshop Paper.pdf")
+        self.assertEqual(matched["match_type"], "title")
 
         # Cross-group folder rejection
         bad_folder_resp = self.client.post(

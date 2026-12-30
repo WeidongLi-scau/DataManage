@@ -1,18 +1,6 @@
 (() => {
   const core = window.TeamInfoCore || {};
   const isImeEvent = core.isImeEvent || ((event) => Boolean(event?.isComposing || event?.keyCode === 229));
-  const debounce =
-    core.debounce ||
-    ((fn, delayMs = 140) => {
-      let timerId = null;
-      return (...args) => {
-        if (timerId !== null) clearTimeout(timerId);
-        timerId = setTimeout(() => {
-          timerId = null;
-          fn(...args);
-        }, delayMs);
-      };
-    });
 
   function splitTagTokens(raw) {
     return String(raw || "")
@@ -64,12 +52,20 @@
     input.setAttribute("aria-expanded", "false");
 
     let controller = null;
+    let fetchTimer;
+    let blurTimer;
     let activeIdx = -1;
     let currentItems = [];
     let isComposing = false;
     let suppressNextFetch = false;
 
+    function cancelLookup() {
+      clearTimeout(fetchTimer);
+      controller?.abort();
+    }
+
     function closeList() {
+      cancelLookup();
       listEl.hidden = true;
       input.setAttribute("aria-expanded", "false");
       input.removeAttribute("aria-activedescendant");
@@ -135,7 +131,7 @@
     }
 
     async function fetchSuggestions() {
-      if (isComposing) return;
+      if (isComposing || document.activeElement !== input) return;
       let activeQuery = "";
       let existing = new Set();
       if (isSingleMode) {
@@ -148,6 +144,7 @@
 
       if (controller) controller.abort();
       controller = new AbortController();
+      const { signal } = controller;
 
       const params = new URLSearchParams();
       if (activeQuery) params.set("q", activeQuery);
@@ -159,10 +156,11 @@
         const resp = await fetch(`${suggestUrl}?${params.toString()}`, {
           headers: { Accept: "application/json" },
           credentials: "same-origin",
-          signal: controller.signal,
+          signal,
         });
         if (!resp.ok) return;
         const data = await resp.json();
+        if (signal.aborted || gid !== currentSelectedGroupId() || document.activeElement !== input) return;
         const filtered = (data.tags || []).filter((item) => !existing.has(String(item.name || "").toLowerCase()));
         renderItems(filtered.slice(0, 10));
       } catch (err) {
@@ -187,15 +185,19 @@
       });
     }
 
-    const debouncedFetch = debounce(fetchSuggestions, 140);
+    function scheduleLookup(delay = 140) {
+      cancelLookup();
+      fetchTimer = setTimeout(fetchSuggestions, delay);
+    }
 
     input.addEventListener("compositionstart", () => {
       isComposing = true;
+      cancelLookup();
     });
 
     input.addEventListener("compositionend", () => {
       isComposing = false;
-      debouncedFetch();
+      scheduleLookup();
     });
 
     input.addEventListener("input", (event) => {
@@ -203,20 +205,23 @@
         suppressNextFetch = false;
         return;
       }
-      if (isImeEvent(event) || isComposing) return;
-      debouncedFetch();
+      closeList();
+      if (!isImeEvent(event) && !isComposing) scheduleLookup();
     });
 
     input.addEventListener("focus", () => {
-      setTimeout(fetchSuggestions, 60);
+      clearTimeout(blurTimer);
+      scheduleLookup(60);
     });
 
     input.addEventListener("blur", () => {
-      setTimeout(closeList, 140);
+      cancelLookup();
+      blurTimer = setTimeout(closeList, 140);
     });
 
     input.addEventListener("keydown", (event) => {
       if (isImeEvent(event) || isComposing) return;
+      if (event.key === "Escape") cancelLookup();
       if (listEl.hidden || !currentItems.length) return;
       if (event.key === "ArrowDown") {
         event.preventDefault();

@@ -117,7 +117,7 @@
       grid-template-columns: 27rem 0.625rem minmax(0, 1fr);
     }
 
-    .directory-tree-mobile-summary {
+    html.has-js .directory-tree-mobile-summary {
       display: none;
     }
 
@@ -863,6 +863,13 @@
   }
 
   @media (pointer: coarse) {
+    .directory-main .directory-toolbar .button,
+    .directory-main .button,
+    .directory-main .select-all-inline,
+    .directory-header .button,
+    .directory-main .template-governance-head,
+    .directory-main .deliverable-checklist-summary,
+    .directory-main .directory-folders a,
     .directory-tree-mobile-summary,
     .tree-expand-all,
     .directory-tree-root,
@@ -1031,7 +1038,26 @@
 
 @layer pages {
   @media (max-width: 48rem) {
-    .directory-main .template-governance-card { margin-block: var(--space-1); }
+    .directory-sidebar { padding-block: 0; }
+    .directory-tree-mobile-summary { min-block-size: 44px; }
+    .directory-header .heading-actions .button { padding-inline: var(--space-2); }
+    .directory-main .template-governance-card,
+    .directory-main .deliverable-checklist-bar {
+      padding: 0 var(--space-2);
+      margin-block: 0;
+    }
+    .directory-main .template-governance-head { gap: var(--space-1); padding-block: var(--space-1); }
+    .directory-main .deliverable-checklist-summary { display: list-item; padding-block: var(--space-3); }
+    .directory-main .deliverable-checklist-list,
+    .directory-main .template-governance-body { margin-block-end: var(--space-2); }
+    .directory-main .deliverable-progress { margin-block-end: var(--space-2); }
+    html:not(.has-js) .directory-main :is(.folder-select-form, .bulk-select-form) {
+      display: flex;
+      flex-direction: column;
+    }
+    html:not(.has-js) .directory-main :is(.folder-batch-toolbar, .bulk-selection-toolbar) {
+      order: 1;
+    }
     .directory-main .directory-main-head { margin-block-end: 0; padding-block-end: 0; }
     .directory-breadcrumb { margin-block: var(--space-2); }
   }

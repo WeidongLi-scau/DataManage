@@ -585,9 +585,10 @@ class Batch4Op2Op3Op5Op6Op7Op8Tests(TestCase):
         grp_html = self.client.get(reverse("manage_groups")).content.decode()
         self.assertIn('data-checklist-filter="1"', grp_html)
 
-        # 3-tier nav visibility per role
+        # Navigation groups and role-specific management links.
         staff_nav = re.search(r'<nav class="main-nav"[^>]*>(.*?)</nav>', grp_html, re.S).group(1)
-        self.assertIn("工作区", staff_nav)
+        self.assertIn("找资料", staff_nav)
+        self.assertIn("处理任务", staff_nav)
         self.assertIn("协作与工具", staff_nav)
         self.assertIn("系统治理", staff_nav)
         self.assertNotIn("治理与维护", staff_nav)

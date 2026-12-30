@@ -442,7 +442,7 @@
         invalidateQuickSearchCache();
         if (qpTitle) qpTitle.textContent = data.title || titleHint;
         if (qpSub) qpSub.textContent = [data.filename, data.version_label].filter(Boolean).join(" · ");
-        if (qpDetail && data.detail_url) {
+        if (qpDetail && !trigger.dataset.detailUrl && data.detail_url) {
           qpDetail.href = buildHrefWithQueryAndPage(data.detail_url, qpQuery, qpPage, { defaultHash: "sec-preview" });
           qpDetail.hidden = false;
         }

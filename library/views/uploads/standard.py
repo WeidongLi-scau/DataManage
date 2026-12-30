@@ -1561,6 +1561,8 @@ def upload(request):
             "chunked_limit_label": format_size_limit(max_chunked_file_size),
             "chunked_part_size_bytes": chunked_part_size_bytes,
             "max_files_cap": max_files_cap,
+            "max_batch_size_mb": max_batch_mb_cap,
+            "max_batch_size_bytes": max_batch_size_bytes,
             "max_batch_limit_label": format_size_limit(max_batch_size_bytes),
             "chunked_init_url": _safe_reverse_upload("chunked_upload_init", fallback="/upload/chunked/init/"),
             "chunk_max_files": chunk_max_files,

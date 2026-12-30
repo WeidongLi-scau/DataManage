@@ -54,6 +54,14 @@ class InventoryBatchTests(TestCase):
             data.update(confirmed="yes", folder=self.target.pk)
         return data
 
+    def test_preview_counts_exclude_files_already_at_destination(self):
+        a, b = self.items[:2]
+        Material.objects.filter(pk=a.pk).update(folder=self.target)
+        response = self.client.post(self.move, self.selection(a, b))
+        self.assertContains(response, "预计移动 1 份，原位保留 1 份", count=2)
+        self.assertContains(response, "预计移动 2 份，原位保留 0 份", count=1)
+        self.assertEqual(Material.objects.filter(folder=self.target).count(), 1)
+
     def test_same_destination_is_not_a_move(self):
         item = self.items[0]
         Material.objects.filter(pk=item.pk).update(folder=self.target)

@@ -66,7 +66,7 @@
       const canChunkXhr = Boolean(window.XMLHttpRequest && window.FormData);
       const getLimits = () => {
         const maxFileMb = Math.max(1, Number(dropZone.dataset.maxFileSize || 100));
-        const maxBatchMb = Math.max(1, Number(dropZone.dataset.maxBatchSizeMb || 1024));
+        const maxBatchBytes = Math.max(1, Number(dropZone.dataset.maxBatchBytes || Number(dropZone.dataset.maxBatchSizeMb || 1024) * 1048576));
         const maxFiles = Math.max(1, Number(dropZone.dataset.maxFiles || 500));
         const chunkMaxFiles = Math.max(1, Number(dropZone.dataset.chunkMaxFiles || 50));
         const chunkMaxSizeMb = Math.max(1, Number(dropZone.dataset.chunkMaxSizeMb || 200));
@@ -87,10 +87,9 @@
         const chunkedInitUrl = (form.dataset?.chunkedInitUrl || "").trim();
         return {
           maxFileMb,
-          maxBatchMb,
           maxFiles,
           maxFileBytes: maxFileMb * 1048576,
-          maxBatchBytes: maxBatchMb * 1048576,
+          maxBatchBytes,
           singleRequestMaxBytes,
           maxChunkedFileBytes,
           maxChunkedSizeLabel,
@@ -98,7 +97,7 @@
           chunkedInitUrl,
           chunkMaxFiles,
           chunkMaxSizeMb,
-          chunkMaxBytes: chunkMaxSizeMb * 1048576,
+          chunkMaxBytes: Math.min(maxBatchBytes, chunkMaxSizeMb * 1048576),
           chunkConcurrency,
         };
       };
@@ -462,7 +461,6 @@
         const limits = getLimits();
         const {
           maxFileMb,
-          maxBatchMb,
           maxFiles,
           maxBatchBytes,
           singleRequestMaxBytes,
@@ -514,8 +512,10 @@
             chunkSessionSignature: "",
           };
           if (isLargeChunked) {
-            const sig = getChunkSessionSignature(entry);
             const savedSessions = readPersistedChunkSessions();
+            const pathKey = getChunkSessionSignature(entry);
+            // Older keys used only the filename. Verify the actual path with the server before resuming.
+            const sig = savedSessions[pathKey] ? pathKey : getChunkSessionSignature({ file });
             if (savedSessions[sig]) {
               entry.chunkSession = savedSessions[sig];
               entry.chunkSessionSignature = sig;
@@ -710,7 +710,7 @@
             errorParts.push(`单批最多上传 ${maxFiles} 个文件，以下文件未加入列表：${countExceeded.join("；")}。`);
           }
           if (batchExceeded.length) {
-            const batchLabel = maxBatchMb >= 1024 ? "1 GB" : `${maxBatchMb} MB`;
+            const batchLabel = dropZone.dataset.maxBatchLabel || formatSize(maxBatchBytes);
             errorParts.push(`单批总大小不能超过 ${batchLabel}，以下文件未加入列表：${batchExceeded.join("；")}。`);
           }
           if (errorParts.length) {
@@ -1775,7 +1775,13 @@
                 Object.keys(payload.field_errors).length,
             );
             let errorBannerMsg = "";
-            if (status === 413) {
+            if (payload?.code === "QUOTA_EXCEEDED") {
+              errorBannerMsg = "分片暂存配额不足。请先完成其他上传，或等待旧会话到期后重试。";
+            } else if (payload?.code === "INSUFFICIENT_STORAGE") {
+              errorBannerMsg = "服务器可用空间不足，请联系管理员检查存储后再重试。";
+            } else if (status === 401 || status === 403) {
+              errorBannerMsg = "请在新标签页核对登录状态和项目权限，确认后再回到此页重试。";
+            } else if (status === 413) {
               errorBannerMsg = "请求体过大（HTTP 413），请减少单批文件总量后重试；已选文件仍保留。";
             } else if (hasFieldErrors) {
               renderFieldErrors(payload.field_errors);

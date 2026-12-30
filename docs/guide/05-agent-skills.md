@@ -176,6 +176,8 @@ python3 "$cli" upload-chunked data.zip --group 3 --folder 18 --dry-run
 
 > **对话示例**：“先比较本地 exp-notes 和项目文件夹 18。只列出准备上传的新增文件、修改项和冲突项，不要覆盖任何一侧。”
 
+**文件夹同步需要显式预检。** CLI 传入 `--dry-run`，MCP 的 `teaminfo_sync_push` 和 `teaminfo_sync_pull` 传入 `dry_run=true`。省略这些参数会尝试执行写入。助手应先列出差异，等待本人确认操作方向、目录和影响范围。
+
 **从本机推送到资料库**，先预览要上传的差异。
 
 ```bash
@@ -183,6 +185,8 @@ python3 "$cli" sync push ./exp-notes --folder 18 --dry-run
 ```
 
 推送默认遇冲突报错（`fail`）。核对最新版本后可选择 `--on-conflict skip` 跳过，或用 `retry` 重试。正式推送时按服务器单文件限额自动切换分片，预览和无法取得限额时按 100 MiB 估算。向公开组推送前确认可见范围，再加 `--confirm-public`。
+
+遇到版本冲突时，CLI 默认以退出码 `5` 结束。先用 `get` 查看最新版本，保留本地副本并核对其他成员的修订，再重新预检。此前已完成的文件可能已写入，请逐项核对结果。
 
 **从资料库拉取到本机**，另行预览本地会收到哪些变化。
 

@@ -32,7 +32,9 @@ from ..permissions import (
     accessible_materials,
     can_annotate_material,
     can_modify_material_content,
+    can_publish_to_group,
     can_transfer_group_ownership,
+    can_write_folder,
     user_group_role,
 )
 from ..research_forms import ExperimentForm, MeetingForm
@@ -353,7 +355,7 @@ def research_record(request, material_id):
                 "page": page,
             }
         )
-    qs = accessible_materials(user).select_related("publication", "folder")
+    qs = accessible_materials(user).select_related("publication", "folder__group")
     invalid = None
     if request.method == "POST":
         action = request.POST.get("action")
@@ -450,7 +452,16 @@ def research_record(request, material_id):
     can_edit = can_modify_material_content(user, material)
     can_comment = can_annotate_material(user, material)
     lead = desk.is_lead(user, material)
-    groups = desk.writable_groups(user, material) if material.current_version_id else []
+    writable = desk.writable_groups(user, material)
+    groups = writable if material.current_version_id else []
+    can_supplement = bool(writable) or any(
+        g.is_public and g.allow_public_write and can_publish_to_group(user, g) for g in material.groups.all()
+    )
+    supplement_folder = (
+        material.folder_id
+        if can_supplement and material.folder_id and can_write_folder(user, material.folder)
+        else None
+    )
     people = desk.meeting_people(groups)
     delivery_followup.attach_tasks(user, material, rows, groups, people, can_check=can_edit and lead)
     for group in groups:
@@ -490,6 +501,8 @@ def research_record(request, material_id):
         request,
         "records",
         dashboard_back=back,
+        can_supplement=can_supplement,
+        supplement_folder=supplement_folder,
         back_to_records=reverse("research_home") + suffix + f"#record-{material_id}" if suffix and not back else None,
         material=material,
         related=related,
@@ -990,14 +1003,38 @@ def evidence(request):
     ids = {parse_ascii_int(x, min_value=1) for x in data.getlist("material")}
     if None in ids or len(ids) > 6:
         raise Http404
-    selected = list(scope.filter(pk__in=ids))
+    from django.db.models import Exists, OuterRef
+
+    from ..models import MaterialTextChunk
+
+    indexed = MaterialTextChunk.objects.filter(version_id=OuterRef("current_version_id"))
+    selected = list(scope.filter(pk__in=ids).annotate(has_index=Exists(indexed)))
     if len(selected) != len(ids):
         raise Http404
-    rows, terms = collect(request.user, question, topic, selected, scope) if question else ([], "")
+    matched = set()
+    rows, terms = (
+        collect(request.user, question, topic, selected, scope, matched_materials=matched) if question else ([], "")
+    )
+    for item in selected:
+        if not item.has_index:
+            item.evidence_status = "未索引，请检查附件和提取状态"
+        elif not terms:
+            item.evidence_status = "请补充有效关键词"
+        elif item.pk not in matched:
+            item.evidence_status = "未匹配到段落"
+        else:
+            item.evidence_status = "已匹配段落，未选出符合主题的原句"
     attach_context(rows)
     found = {row["material_id"] for row in rows}
     for i, row in enumerate(rows, 1):
         row["ref"] = i
+        path = reverse("version_preview", args=[row["material_id"], row["version_id"]])
+        row["source"] = request.build_absolute_uri(path) + (f"#page={row['page_number']}" if row["page_number"] else "")
+        page = f"第 {row['page_number']} 页" if row["page_number"] else "页码未知"
+        row["location"] = f"{page} · 片段 #{row['chunk_index'] + 1}"
+        row["excerpt"] = (
+            f"{row['sentence']}\n《{row['title']}》 · v{row['version_number']} · {row['location']}\n{row['source']}"
+        )
     comparison = (
         [(obj, [r for r in rows if r["material_id"] == obj.pk]) for obj in selected] if len(selected) > 1 else []
     )
@@ -1007,11 +1044,11 @@ def evidence(request):
         for i, row in enumerate(rows, 1):
             lines.extend(
                 [
-                    f"[{i}] {row['title']} · v{row['version_number']} · 页 {row['page_number'] or '未标注'} · 段 {row['chunk_index']}",
+                    f"[{i}] {row['title']} · v{row['version_number']} · {row['location']}",
                     row["sentence"],
                     reverse("version_preview", args=[row["material_id"], row["version_id"]])
                     + (f"#page={row['page_number']}" if row["page_number"] else ""),
-                    f"版本 ID {row['version_id']} · 段落 {row['chunk_index']} · 字符范围 {row['char_start'] if row['char_start'] is not None else '未标注'}–{row['char_end'] if row['char_end'] is not None else '未标注'}",
+                    f"版本 ID {row['version_id']} · 段落索引 {row['chunk_index']} · 字符范围 {row['char_start'] if row['char_start'] is not None else '未标注'}–{row['char_end'] if row['char_end'] is not None else '未标注'}",
                     "",
                 ]
             )
@@ -1031,6 +1068,7 @@ def evidence(request):
         rows=rows,
         selected=selected,
         comparison=comparison,
+        matched=bool(matched),
         missing=[item for item in selected if item.pk not in found],
         collections=collections,
         collection=collection,

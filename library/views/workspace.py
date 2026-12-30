@@ -24,7 +24,6 @@ from ..models import (
     MaterialVersion,
     Notification,
     PersonalAccessToken,
-    ProjectTask,
     RecentMaterialAccess,
     SavedFilter,
     StarredMaterial,
@@ -44,6 +43,7 @@ from ..services.bibliography import (
 )
 from ..services.folders import build_folder_path_map, folder_path
 from ..services.preview import can_preview_version
+from ..services.result_navigation import SAVED_FILTER_KEYS, ResultList, clean_filters
 from ..services.search import search_materials_page
 from ..services.validation import strip_nul
 from ..templatetags.library_extras import ext_badge_key, ext_badge_label, parse_location_hint
@@ -54,47 +54,6 @@ def _is_version_previewable(version) -> bool:
     return bool(
         version is not None and version.status != MaterialVersion.Status.FAILED and can_preview_version(version)
     )
-
-
-SAVED_FILTER_KEYS = (
-    "q",
-    "type",
-    "group",
-    "folder",
-    "recursive",
-    "category",
-    "collection",
-    "uploader",
-    "tag",
-    "tags",
-    "record_type",
-    "year",
-    "year_from",
-    "year_to",
-    "after",
-    "before",
-    "document_after",
-    "document_before",
-    "ext",
-    "status",
-    "has_file",
-    "starred",
-    "author",
-    "author_role",
-    "journal",
-    "volume",
-    "issue",
-    "doi",
-    "lifecycle_status",
-    "legal_status",
-    "project_stage",
-    "degree_level",
-    "semester",
-    "cas_partition",
-    "ccf_rank",
-    "view",
-    "sort",
-)
 
 
 def _is_json_request(request):
@@ -129,15 +88,8 @@ def sanitize_filter_query(raw_query):
     if not cleaned_raw:
         return "", {}
     parsed = QueryDict(cleaned_raw, mutable=False)
-    output = QueryDict(mutable=True)
-    params = {}
-    for key in SAVED_FILTER_KEYS:
-        val = strip_nul(parsed.get(key) or "").strip()
-        if not val:
-            continue
-        output[key] = val[:255]
-        params[key] = val[:255]
-    return output.urlencode(), params
+    output = clean_filters(parsed, SAVED_FILTER_KEYS, max_length=255)
+    return output.urlencode(), output.dict()
 
 
 def _default_filter_name(clean_params):
@@ -242,9 +194,13 @@ def workspace_starred(request):
             | build_journal_filter_q(query)
             | (Q(publication__author_role__in=matched_roles) if matched_roles else Q(pk__in=[]))
         )
+    navigation = ResultList(request)
+    if moved := navigation.relocate(qs):
+        return moved
     page_obj = Paginator(qs, 20).get_page(request.GET.get("page"))
     page_items = list(page_obj.object_list)
     page_obj.object_list = page_items
+    navigation.attach(page_items, page=page_obj)
     folder_ids = [item.folder_id for item in page_items if item.folder_id]
     folder_path_map = build_folder_path_map(folder_ids) if folder_ids else {}
     for item in page_items:
@@ -323,13 +279,18 @@ def workspace_recent(request):
             .order_by("-updated_at", "-pk")
         )
 
+    navigation = ResultList(request)
     page_obj = None
     if active_tab == "personal":
+        if moved := navigation.relocate(personal_qs, section="personal"):
+            return moved
         page_obj = Paginator(personal_qs, 20).get_page(request.GET.get("page"))
         personal_items = list(page_obj.object_list)
         team_accesses = []
         team_updates = []
     elif active_tab == "team":
+        if moved := navigation.relocate(team_accesses_qs, section="team"):
+            return moved
         page_obj = Paginator(team_accesses_qs, 20).get_page(request.GET.get("page"))
         personal_items = []
         team_accesses = list(page_obj.object_list)
@@ -339,6 +300,9 @@ def workspace_recent(request):
         team_accesses = list(team_accesses_qs[:20])
         team_updates = list(team_updates_qs[:15])
 
+    navigation.attach(personal_items, page=page_obj, section="personal", accesses=True)
+    navigation.attach(team_accesses, page=page_obj, section="team", accesses=True)
+    navigation.attach(team_updates, page=page_obj if active_tab == "team" else None, section="updates")
     displayed_material_ids = {
         *(entry.material_id for entry in personal_items),
         *(entry.material_id for entry in team_accesses),
@@ -416,7 +380,7 @@ def _quick_search_item(material, allowed_group_ids, *, folder_path_map=None):
     return {
         "id": material.pk,
         "title": material.title,
-        "url": reverse("material_detail", args=[material.pk]),
+        "url": material.detail_url,
         "preview_url": reverse("preview_material", args=[material.pk]) if can_prev else "",
         "can_preview": can_prev,
         "ext": ext,
@@ -464,6 +428,9 @@ def workspace_quick_search(request):
         folder_path_map = build_folder_path_map(
             [row.material.folder_id for row in recent_rows if row.material.folder_id]
         )
+        ResultList(request, route="workspace_recent", query=QueryDict("tab=personal")).attach(
+            recent_rows, section="personal", accesses=True
+        )
         items = [
             _quick_search_item(row.material, allowed_group_ids, folder_path_map=folder_path_map) for row in recent_rows
         ]
@@ -502,6 +469,7 @@ def workspace_quick_search(request):
             .order_by("-updated_at", "-pk")[:8]
         )
     folder_path_map = build_folder_path_map([mat.folder_id for mat in mats if mat.folder_id])
+    ResultList(request, route="home", query=clean_filters(request.GET, ("q",))).attach(mats)
     items = [_quick_search_item(mat, allowed_group_ids, folder_path_map=folder_path_map) for mat in mats]
     return JsonResponse({"ok": True, "mode": "search", "query": query, "items": items})
 
@@ -531,10 +499,14 @@ def workbench(request):
 
     pages = {}
     counts = {}
+    preview = {}
+    first_reviews = []
 
     def queue(key, queryset, size=12):
         # Avoid a separate COUNT for the common single-page case.
         items = list(queryset[: size + 1])
+        if key == "reviews":
+            first_reviews.extend(items[:4])
         if len(items) > size:
             paginator = Paginator(queryset, size)
             page = paginator.get_page(request.GET.get("page") if request.GET.get("queue") == key else 1)
@@ -542,8 +514,10 @@ def workbench(request):
                 page.object_list = items[:size]
             counts[key] = paginator.count
             pages[key] = page
-            return items[:size] if page.number == 1 else list(page)
-        counts[key] = len(items)
+            items = items[:size] if page.number == 1 else list(page)
+        else:
+            counts[key] = len(items)
+        preview[key] = items if request.GET.get("queue") == key else items[:3]
         return items
 
     from ..permissions import accessible_groups
@@ -586,6 +560,12 @@ def workbench(request):
     for item in upcoming_deadlines:
         item.is_overdue = item.due_date < today
         item.days_remaining = (item.due_date - today).days
+    for item in assigned_reviews + unassigned_in_review + my_drafts:
+        item.visible_folder = (
+            item.folder
+            if item.folder_id and (allowed_group_ids is None or item.folder.group_id in allowed_group_ids)
+            else None
+        )
 
     accessible_mat_pks = (
         accessible_materials(request.user, allowed_group_ids=allowed_group_ids)
@@ -748,20 +728,14 @@ def workbench(request):
     if not expiring_pats:
         wb_empty_cards.append({"key": "tokens", "anchor_id": "wb-tokens", "label": "即将过期令牌", "count": 0})
 
-    from django.db.models import Window
+    from ..services.agenda import workbench_tasks
+    from ..services.task_calendar import agenda_item_url
 
-    from ..services.project_plan import ACTIVE, plan_groups
-    from ..services.research import tasks_for
-
-    plan_tasks = list(
-        ProjectTask.objects.filter(assignee=request.user, group__in=plan_groups(request.user), status__in=ACTIVE)
-        .select_related("group")
-        .annotate(total=Window(expression=Count("pk")))
-        .order_by("deadline", "priority", "pk")[:5]
-    )
-    meeting_tasks = list(
-        tasks_for(request.user, mine=True).filter(closed_at=None).annotate(total=Window(expression=Count("pk")))[:5]
-    )
+    plan_tasks, meeting_tasks, priorities = workbench_tasks(request.user, first_reviews)
+    for row in priorities:
+        row["url"] = agenda_item_url(row)
+        if row["source"] == "review":
+            row["url"] += "?queue=reviews&focus=1"
     workbench_is_all_empty = not any(
         (
             assigned_reviews,
@@ -785,6 +759,9 @@ def workbench(request):
         {
             "today": today,
             "now": now,
+            "priorities": priorities,
+            "preview": preview,
+            "deadline_cutoff": deadline_cutoff,
             "plan_tasks": plan_tasks,
             "meeting_tasks": meeting_tasks,
             "meeting_count": meeting_tasks[0].total if meeting_tasks else 0,

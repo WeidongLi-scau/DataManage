@@ -3,12 +3,7 @@
 from collections import Counter
 import re
 
-from django.db.models import F
-
-from library.models import MaterialVersion
-from library.permissions import accessible_materials
-
-from .search.passages import search_passages_page
+from .search.passages import evidence_chunks
 
 TOPICS = {
     "general": ("研究问题", ()),
@@ -56,34 +51,31 @@ def query_terms(question):
     ][:10]
 
 
-def collect(user, question, topic, selected, scope):
+def collect(user, question, topic, selected, scope, *, matched_materials=None):
     terms = query_terms(question)
     if not terms:
         return [], ""
     query = " ".join(terms)
-    if not selected:
-        hits = search_passages_page(query, user, material_queryset=scope, limit=60)["items"]
-    else:
-        hits = []
-        for obj in selected:
-            hits.extend(
-                search_passages_page(query, user, material_queryset=scope, material_id=obj.pk, limit=12)["items"]
-            )
-    versions = (
-        MaterialVersion.objects.filter(
-            pk__in={h["version_id"] for h in hits},
-            material__in=scope.filter(pk__in=accessible_materials(user).values("pk")),
-            pk=F("material__current_version_id"),
-        )
-        .only("version_number", "material_id")
-        .in_bulk()
-    )
     candidates = []
-    for hit in hits:
-        version = versions.get(hit["version_id"])
-        if not version or version.material_id != hit["material_id"]:
-            continue
-        sentences = re.split(r"(?<=[。！？!?])|(?<=\.)\s+", hit["snippet"])
+    hits = evidence_chunks(query, user, scope, selected)
+    if selected:
+        order = {obj.pk: index for index, obj in enumerate(selected)}
+        hits.sort(key=lambda hit: order[hit["version__material_id"]])
+    for chunk in hits:
+        mid = chunk["version__material_id"]
+        if matched_materials is not None:
+            matched_materials.add(mid)
+        hit = {
+            "material_id": mid,
+            "title": chunk["version__material__title"],
+            "version_number": chunk["version__version_number"],
+            "version_id": chunk["version_id"],
+            "chunk_index": chunk["seq"],
+            "page_number": chunk["page_number"],
+            "char_start": chunk["char_start"],
+            "char_end": chunk["char_end"],
+        }
+        sentences = re.split(r"(?<=[。！？!?])|(?<=\.)\s+", chunk["content"])
         for sentence in sentences:
             sentence = sentence.strip()
             text = sentence.casefold()
@@ -94,7 +86,7 @@ def collect(user, question, topic, selected, scope):
             if topic != "general" and not signals:
                 continue
             score = matches * 4 + signals * 2 + min(1, len(sentence) / 80)
-            candidates.append((score, {**hit, "sentence": sentence, "version_number": version.version_number}))
+            candidates.append((score, {**hit, "sentence": sentence}))
     rows = []
     seen = set()
     counts = Counter()

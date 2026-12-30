@@ -495,7 +495,9 @@ def match_pdfs_to_bib_entries(
                 used_pdfs.add(pdf_idx)
                 break
 
-    # Pass 1.5: exact normalized arXiv ID match
+    # A weaker signal may not override a disagreement on the stronger identifier.
+    pdf_arxiv_ids = [normalize_arxiv_id(pdf.get("arxiv_id", "")) for pdf in pdf_signals]
+    entry_arxiv_ids = {}
     for entry in entries:
         entry_idx = entry["index"]
         if entry_idx in entry_matches:
@@ -507,13 +509,14 @@ def match_pdfs_to_bib_entries(
             bibtex_raw=entry.get("bibtex_raw", ""),
             extra_metadata=entry.get("extra_metadata"),
         )
+        entry_arxiv_ids[entry_idx] = entry_arxiv
         if not entry_arxiv:
             continue
+        doi = normalize_doi(entry.get("doi", ""))
         for pdf_idx, pdf in enumerate(pdf_signals):
-            if pdf_idx in used_pdfs:
+            if pdf_idx in used_pdfs or (doi and pdf.get("doi") and doi != pdf["doi"]):
                 continue
-            pdf_arxiv = normalize_arxiv_id(pdf.get("arxiv_id", ""))
-            if pdf_arxiv and pdf_arxiv == entry_arxiv:
+            if pdf_arxiv_ids[pdf_idx] == entry_arxiv:
                 entry_matches[entry_idx] = {
                     "pdf_index": pdf_idx,
                     "original_name": pdf["original_name"],
@@ -523,8 +526,18 @@ def match_pdfs_to_bib_entries(
                 used_pdfs.add(pdf_idx)
                 break
 
-    # Pass 2: normalized title similarity >= title_threshold (greedy highest score first)
-    candidates: list[tuple[float, int, int]] = []
+    # A title is only a suggestion. Ties on either side require manual pairing.
+    # Keep the best score per candidate. None marks a tie.
+    by_entry = {}
+    by_pdf = {}
+
+    def consider(best, key, score, other, source):
+        previous = best.get(key)
+        if not previous or score > previous[0]:
+            best[key] = (score, other, source)
+        elif score == previous[0]:
+            best[key] = (score, None, "")
+
     for entry in entries:
         entry_idx = entry["index"]
         if entry_idx in entry_matches:
@@ -532,28 +545,33 @@ def match_pdfs_to_bib_entries(
         entry_norm = normalize_title(entry.get("title", ""))
         if not entry_norm:
             continue
+        doi = normalize_doi(entry.get("doi", ""))
+        arxiv = entry_arxiv_ids[entry_idx]
         for pdf_idx, pdf in enumerate(pdf_signals):
-            if pdf_idx in used_pdfs:
+            if pdf_idx in used_pdfs or (doi and pdf.get("doi") and doi != pdf["doi"]):
                 continue
-            best_score = 0.0
-            for candidate_title in (pdf.get("norm_title", ""), pdf.get("filename_title", "")):
-                if not candidate_title:
+            if arxiv and pdf_arxiv_ids[pdf_idx] and arxiv != pdf_arxiv_ids[pdf_idx]:
+                continue
+            score, source = 0.0, ""
+            for key in ("norm_title", "filename_title"):
+                if not (candidate := pdf.get(key)):
                     continue
-                ratio = difflib.SequenceMatcher(None, entry_norm, candidate_title).ratio()
-                if ratio > best_score:
-                    best_score = ratio
-            if best_score >= title_threshold:
-                candidates.append((best_score, entry_idx, pdf_idx))
+                ratio = difflib.SequenceMatcher(None, entry_norm, candidate).ratio()
+                if ratio > score:
+                    score = ratio
+                    source = "filename" if key == "filename_title" else "metadata"
+            if score >= title_threshold:
+                consider(by_entry, entry_idx, score, pdf_idx, source)
+                consider(by_pdf, pdf_idx, score, entry_idx, source)
 
-    candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
-    for score, entry_idx, pdf_idx in candidates:
-        if entry_idx in entry_matches or pdf_idx in used_pdfs:
+    for entry_idx, (score, pdf_idx, source) in by_entry.items():
+        if pdf_idx is None or by_pdf[pdf_idx][1] != entry_idx:
             continue
-        pdf = pdf_signals[pdf_idx]
         entry_matches[entry_idx] = {
             "pdf_index": pdf_idx,
-            "original_name": pdf["original_name"],
+            "original_name": pdf_signals[pdf_idx]["original_name"],
             "method": "title",
+            "title_source": source,
             "score": round(score, 4),
         }
         used_pdfs.add(pdf_idx)
@@ -905,6 +923,7 @@ def stage_match_pdfs_and_preview(user, pdf_files: list, *, token=None, mode: str
                 "material_id": entry["material_id"],
                 "material_title": entry["title"],
                 "method": info["method"],
+                "title_source": info.get("title_source", ""),
                 "score": info["score"],
             }
 
@@ -913,6 +932,7 @@ def stage_match_pdfs_and_preview(user, pdf_files: list, *, token=None, mode: str
             item["matched_material_id"] = m["material_id"] if m else None
             item["matched_material_title"] = m["material_title"] if m else ""
             item["match_method"] = m["method"] if m else ""
+            item["title_source"] = m["title_source"] if m else ""
             item["match_score"] = m["score"] if m else None
 
         manifest = {

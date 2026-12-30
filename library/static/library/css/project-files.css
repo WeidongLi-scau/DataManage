@@ -117,7 +117,7 @@
     .inventory-search { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .inventory-keyword, .inventory-folder, .inventory-submit { grid-column: 1 / -1; }
     .inventory-submit .primary { flex: 1; }
-    .inventory-tools h2 { flex-basis: 100%; }
+    .inventory-tools { gap: var(--space-1) var(--space-2); }
     .inventory-row { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1) var(--space-2); }
     .inventory-name, .inventory-location { grid-column: 1 / -1; }
     .inventory-meta { display: flex; flex-wrap: wrap; gap: var(--space-2); }
@@ -129,12 +129,23 @@
     .inventory-tabs a { justify-content: center; gap: var(--space-1); }
     .inventory-tabs, .inventory-search, .inventory-tools, .inventory-row { padding-inline: var(--space-3); }
     .inventory-name .file-badge, .inventory-spacer { display: none; }
-    .inventory-tools label { flex-basis: 100%; }
+    .inventory-tools { padding-block: var(--space-1); }
+    .has-js .inventory-tools:not([data-sticky-active]) + .inventory-batch-note { display: none; }
     .inventory-tools[data-sticky-active] h2, .inventory-tools[data-sticky-active] label { display: none; }
     .inventory-tools[data-sticky-active] { inset-block-start: 3.2rem; }
     .inventory-filters summary { padding-inline: var(--space-3); }
     .inventory-projects { display: none; }
     .inventory-search { gap: var(--space-2); }
+  }
+  @container inventory (min-width: 22rem) and (max-width: 34rem) {
+    .inventory-tabs {
+      grid-template-columns: auto auto auto auto;
+      gap: var(--space-1);
+      padding-inline: var(--space-1);
+    }
+  }
+  @media (max-width: 48rem) {
+    .inventory { gap: var(--space-2); }
   }
   @media (pointer: coarse), (max-width: 48rem) {
     .inventory :is(.inventory-search input, select, .button, .icon-button, .inventory-check, .inventory-tools label, .inventory-location a, .inventory-title) { min-block-size: 44px; }

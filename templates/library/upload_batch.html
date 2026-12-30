@@ -1,5 +1,5 @@
 {% extends 'library/base.html' %}
-{% load static %}
+{% load static library_extras %}
 {% block title %}上传批次 · 组内资料库{% endblock %}
 {% block extra_js %}<script src="{% static 'library/js/detail-workspace.js' %}" defer></script>{% endblock %}
 {% block content %}
@@ -11,7 +11,7 @@
     <p class="page-header-meta">{{ batch.title }} · <time datetime="{{ batch.created_at|date:'c' }}">{{ batch.created_at|date:'Y-m-d H:i' }}</time> · 共 <span class="tabular">{{ total_count }} 个文件</span>（完成 <span data-batch-ready-count>{{ ready_count }}</span> · 处理中 <span data-batch-pending-count>{{ pending_count }}</span> · 失败 <span data-batch-failed-count>{{ failed_count }}</span>）</p>
   </div>
   <div class="heading-actions">
-    <a class="button secondary" href="{{ reupload_url }}">{% if failed_count %}重新上传 / 补传{% else %}继续上传{% endif %}</a>
+    <a class="button secondary" href="{{ reupload_url }}">{% if missing_count %}重新上传 / 补传{% else %}继续上传{% endif %}</a>
     <a class="button ghost" href="{% url 'my_upload_batches' %}">我的上传</a>
     <a class="button ghost" href="{% url 'home' %}">返回资料库</a>
   </div>
@@ -21,7 +21,7 @@
   <div class="alert info processing-poll-banner" role="status" data-processing-poll-url="{% url 'upload_batch_status' batch.pk %}" data-poll-mode="batch">
     <div class="alert-copy">
       <strong>正在后台解析上传文件（剩余 <span data-batch-pending-count>{{ pending_count }}</span> 个）</strong>
-      <p>页面将自动轮询处理进度；你也可以手动刷新查看最新结果。</p>
+      <p>开启脚本后会自动检查进度，也可以手动刷新。</p>
     </div>
     <div class="actions">
       <a class="button sm ghost" href="{{ request.get_full_path }}">刷新状态</a>
@@ -30,8 +30,8 @@
 {% endif %}
 {% if failed_count %}
   <div class="alert warning batch-warning-alert" role="status">
-    <span>此批次中有 <strong class="tabular">{{ failed_count }}</strong> 项失败。已创建的资料可在详情页重试解析；创建失败的文件可点击“重新上传 / 补传”重新提交。</span>
-    <a class="button sm secondary" href="{{ reupload_url }}">前往补传</a>
+    <span>此批次中有 <strong class="tabular">{{ failed_count }}</strong> 项失败。已入库的文件请重试解析或联系负责人，不用再次上传。{% if missing_count %}有 {{ missing_count }} 项未关联记录，请先确认是否已入库。只补传缺失文件，提交前核对项目和目录。{% endif %}</span>
+    {% if missing_count %}<a class="button sm secondary" href="{{ reupload_url }}">前往补传</a>{% endif %}
   </div>
 {% endif %}
 
@@ -64,22 +64,31 @@
             <td data-label="资料记录">
               {% if item.material_id and not item.material.deleted_at %}
                 <a class="table-action" href="{% url 'material_detail' item.material_id %}">{{ item.material.title }}</a>
+                <div class="muted">{{ item.visible_path|default:"未指定文件夹" }} · {% if item.public %}全站启用成员可见{% else %}项目成员可见{% endif %}</div>
+                {% with version=item.material.current_version %}
+                  {% if version %}
+                    <div>当前版本 v{{ version.version_number }} · {{ version.original_name }}</div>
+                    {% if item.status == 'ready' %}
+                      <div class="muted">{% if version|can_preview %}支持预览 · {% endif %}{% if item.has_chunks %}正文可检索{% else %}暂无正文索引{% endif %}</div>
+                    {% endif %}
+                  {% endif %}
+                {% endwith %}
               {% elif item.material_id %}
                 资料记录已移入回收站
               {% else %}
                 未生成资料记录
               {% endif %}
             </td>
-            <td data-label="处理状态"><span class="processing-pill {{ item.status }}">{{ item.get_status_display }}</span></td>
+            <td data-label="处理状态"><span class="processing-pill {{ item.status }}">{{ item.status_label }}</span></td>
             <td data-label="说明">{{ item.error_message|default:'—' }}</td>
             <td data-label="操作">
-              {% if item.status == 'failed' and item.material_id and item.material.current_version_id and not item.material.deleted_at %}
+              {% if item.can_retry %}
                 <form method="post" action="{% url 'retry_processing' item.material_id item.material.current_version_id %}" class="inline-action-form">
                   {% csrf_token %}
                   <input type="hidden" name="next" value="{{ request.get_full_path }}">
                   <button type="submit" class="button sm secondary">重试解析</button>
                 </form>
-              {% elif item.status == 'failed' %}
+              {% elif item.status == 'failed' and not item.material_id %}
                 <a class="table-action" href="{{ reupload_url }}">补传文件</a>
               {% elif item.material_id and not item.material.deleted_at %}
                 <a class="table-action" href="{% url 'material_detail' item.material_id %}">查看详情</a>

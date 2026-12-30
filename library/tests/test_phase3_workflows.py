@@ -621,7 +621,7 @@ class Phase3WorkflowsTests(TestCase):
         self.assertIn("pub-overview-strip", pub_html)
         self.assertIn("2025 · 2 篇", pub_html)
         # Preserve Phase 2 E2E _extract_pub_titles DOM contract
-        extracted_titles = re.findall(r'<li><div><a href="/materials/\d+/">([^<]+)</a>', pub_html)
+        extracted_titles = re.findall(r'<li><div><a href="/materials/\d+/\?origin=[\w.:-]+">([^<]+)</a>', pub_html)
         self.assertEqual(
             set(extracted_titles),
             {"Quantum Optics Benchmark", "New Independent Title", "Existing Accessible Paper"},

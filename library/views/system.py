@@ -40,7 +40,7 @@ from ..models import (
     StoredFile,
     UserAccountState,
 )
-from ..permissions import accessible_materials, get_security_role, is_restricted_security_role
+from ..permissions import accessible_groups, accessible_materials, get_security_role, is_restricted_security_role
 from ..services.search.hybrid import get_hybrid_search_telemetry, is_semantic_search_enabled
 from ..services.search.meili import get_meili_circuit_state, reset_meili_circuit
 from ..services.storage_governance import (
@@ -136,6 +136,22 @@ def _safe_int_metric(value) -> int | None:
             return None
         return num if num >= 0 else None
     return None
+
+
+def _queue_head_minutes(queue, connection) -> int | None:
+    """Read a single head per busy queue. Workers can take the job between reads."""
+    from rq.job import Job
+
+    try:
+        head = queue.get_job_ids(offset=0, length=1)
+        if not head:
+            return None
+        queued = Job.fetch(head[0], connection=connection).enqueued_at
+        if not isinstance(queued, datetime) or timezone.is_naive(queued):
+            return None
+        return max(0, int((timezone.now() - queued).total_seconds() // 60))
+    except Exception:
+        return None
 
 
 def _extract_redis_memory_stats(conn) -> tuple[int, int, float] | None:
@@ -1316,11 +1332,9 @@ def system_status(request):
     rq_redis_url = ""
     rq_mem_stats: tuple[int, int, float] | None = None
     rq_worker_count = 0
-    rq_queue_depth = 0
-    rq_search_queue_depth = 0
-    rq_notifications_queue_depth = 0
-    rq_ocr_queue_depth = 0
-    rq_failed_job_count = 0
+    queue_depths = dict.fromkeys(_ALLOWED_DLQ_QUEUES)
+    queue_waits = {}
+    rq_failed_job_count = None
     rq_dlq_jobs: list[dict] = []
     if not settings.DEV_SYNC_FILE_PROCESSING:
         conn = None
@@ -1337,24 +1351,21 @@ def system_status(request):
                 rq_worker_count = len(Worker.all(connection=conn))
                 if redis_available:
                     rq_mem_stats = _extract_redis_memory_stats(conn)
-                queue_depths_map: dict[str, int] = {}
                 for qname in _ALLOWED_DLQ_QUEUES:
                     try:
-                        q_depth = Queue(qname, connection=conn).count
-                        queue_depths_map[qname] = q_depth if isinstance(q_depth, int) else 0
+                        queue = Queue(qname, connection=conn)
+                        queue_depths[qname] = _safe_int_metric(queue.count)
+                        if queue_depths[qname]:
+                            queue_waits[qname] = _queue_head_minutes(queue, conn)
                     except Exception:
-                        queue_depths_map[qname] = 0
-                rq_queue_depth = queue_depths_map["default"]
-                rq_search_queue_depth = queue_depths_map["search"]
-                rq_notifications_queue_depth = queue_depths_map["notifications"]
-                rq_ocr_queue_depth = queue_depths_map["ocr"]
+                        queue_depths[qname] = None
                 try:
                     failed_registries = [
                         (qname, FailedJobRegistry(qname, connection=conn)) for qname in _ALLOWED_DLQ_QUEUES
                     ]
-                    rq_failed_job_count = sum(
-                        reg.count if isinstance(reg.count, int) else 0 for _, reg in failed_registries
-                    )
+                    counts = [_safe_int_metric(reg.count) for _, reg in failed_registries]
+                    if None not in counts:
+                        rq_failed_job_count = sum(counts)
                     for qname, reg in failed_registries:
                         if len(rq_dlq_jobs) >= 20:
                             break
@@ -1390,7 +1401,7 @@ def system_status(request):
                                 }
                             )
                 except Exception:
-                    rq_failed_job_count = 0
+                    rq_failed_job_count = None
         except Exception:
             logger.warning("Redis/RQ status check failed", exc_info=True)
             redis_available = False
@@ -1404,7 +1415,11 @@ def system_status(request):
 
     redis_cache_status = _collect_cache_redis_status(rq_redis_url, rq_mem_stats)
 
-    mat_agg = Material.objects.filter(deleted_at__isnull=True).aggregate(
+    restricted_role = is_restricted_security_role(request.user)
+    authorized = accessible_materials(request.user).select_related(None).prefetch_related(None).order_by()
+    visible_ids = authorized.values("pk")
+    active_materials = authorized if restricted_role else Material.objects.filter(deleted_at__isnull=True)
+    mat_agg = active_materials.aggregate(
         material_count=Count("pk"),
         active_indexable_count=Count("pk", filter=Q(folder__isnull=True) | Q(folder__deleted_at__isnull=True)),
     )
@@ -1447,7 +1462,9 @@ def system_status(request):
     index_drift = None
     index_drift_abs = None
     tele_stats = hybrid_telemetry.get("index_stats") if isinstance(hybrid_telemetry, dict) else None
-    if search_available or (isinstance(tele_stats, dict) and tele_stats.get("stats_available")):
+    if not restricted_role and (
+        search_available or (isinstance(tele_stats, dict) and tele_stats.get("stats_available"))
+    ):
         meili_stats = (
             tele_stats
             if (isinstance(tele_stats, dict) and get_stats_fn is search_service._ORIG_GET_INDEX_STATS)
@@ -1531,6 +1548,11 @@ def system_status(request):
     mv_table = q(MaterialVersion._meta.db_table)
     sf_table = q(StoredFile._meta.db_table)
     m2m_table = q(Material.groups.through._meta.db_table)
+    storage_filter = ""
+    storage_params = ()
+    if restricted_role:
+        ids_sql, storage_params = visible_ids.query.sql_with_params()
+        storage_filter = f" AND mv.material_id IN ({ids_sql})"
     group_bytes_sql = (
         f"SELECT sub.ag_id, COALESCE(SUM(sub.file_size), 0) "
         f"FROM ("
@@ -1540,24 +1562,26 @@ def system_status(request):
         f"FROM {mv_table} mv "
         f"INNER JOIN {sf_table} sf ON sf.{q('id')} = mv.{q('stored_file_id')} "
         f"INNER JOIN {m2m_table} m2m ON m2m.{q('material_id')} = mv.{q('material_id')} "
-        f"WHERE mv.{q('stored_file_id')} IS NOT NULL"
+        f"WHERE mv.{q('stored_file_id')} IS NOT NULL{storage_filter}"
         f") sub "
         f"GROUP BY sub.ag_id"
     )
     group_bytes_map: dict[int, int] = {}
     with connection.cursor() as cursor:
-        cursor.execute(group_bytes_sql)
+        cursor.execute(group_bytes_sql, storage_params)
         for group_id, total_bytes in cursor.fetchall():
             if group_id is not None:
                 group_bytes_map[int(group_id)] = int(total_bytes or 0)
 
     group_storage_rows = []
-    groups_storage_qs = ArchiveGroup.objects.annotate(
-        material_count=Count("materials", filter=Q(materials__deleted_at__isnull=True), distinct=True)
-    ).order_by("name")
-    restricted_role = is_restricted_security_role(request.user)
+    storage_groups = ArchiveGroup.objects.all()
+    material_filter = Q(materials__deleted_at__isnull=True)
     if restricted_role:
-        groups_storage_qs = groups_storage_qs.exclude(sensitivity=ArchiveGroup.Sensitivity.SECRET)
+        storage_groups = accessible_groups(request.user)
+        material_filter = Q(materials__in=visible_ids)
+    groups_storage_qs = storage_groups.annotate(
+        material_count=Count("materials", filter=material_filter, distinct=True)
+    ).order_by("name")
     groups_list = list(groups_storage_qs)
     for group in groups_list:
         group_bytes = group_bytes_map.get(group.pk, 0)
@@ -1577,11 +1601,7 @@ def system_status(request):
         )
     group_storage_rows.sort(key=lambda row: (-row["bytes"], row["name"]))
     storage_progress_max = max([storage_bytes, *(row["bytes"] for row in group_storage_rows), 1])
-    group_count = (
-        ArchiveGroup.objects.filter(is_active=True).count()
-        if restricted_role
-        else sum(1 for grp in groups_list if grp.is_active)
-    )
+    group_count = sum(1 for grp in groups_list if grp.is_active)
 
     stale_cutoff = timezone.now() - timedelta(minutes=getattr(settings, "STALE_PROCESSING_MINUTES", 15))
     # Byte length distinguishes empty text without decoding every long UTF-8 PDF.
@@ -1590,7 +1610,10 @@ def system_status(request):
         from django.db.models import Func, IntegerField
 
         empty_pdf = Q(Exact(Func("extracted_text", function="OCTET_LENGTH", output_field=IntegerField()), 0))
-    version_stats = MaterialVersion.objects.aggregate(
+    versions = MaterialVersion.objects.all()
+    if restricted_role:
+        versions = versions.filter(material_id__in=visible_ids)
+    version_stats = versions.aggregate(
         version_count=Count("pk"),
         failed_count=Count("pk", filter=visible_version_q & Q(status=MaterialVersion.Status.FAILED)),
         pending_count=Count(
@@ -1626,14 +1649,11 @@ def system_status(request):
     missing_chunk_pdf_count = int(version_stats["missing_chunk_pdf_count"] or 0)
     unscanned_active_version_count = int(version_stats["unscanned_active_version_count"] or 0)
     unscanned_version_count = int(version_stats["unscanned_version_count"] or 0)
-    accessible_failed_material_ids = (
-        accessible_materials(request.user).select_related(None).prefetch_related(None).defer(None).values("pk")
-    )
     failed_versions = (
         list(
             MaterialVersion.objects.filter(
                 visible_version_q,
-                material_id__in=accessible_failed_material_ids,
+                material_id__in=visible_ids,
                 status=MaterialVersion.Status.FAILED,
             )
             .select_related("material")
@@ -1659,7 +1679,8 @@ def system_status(request):
 
     context = {
         "can_manage_system": can_manage,
-        "can_manage_groups": bool(request.user.is_staff or request.user.is_superuser),
+        "can_manage_groups": not restricted_role,
+        "restricted_role": restricted_role,
         "is_auditor": is_auditor,
         "disk_total": usage.total,
         "disk_used": usage.used,
@@ -1720,10 +1741,11 @@ def system_status(request):
         "redis_available": redis_available,
         "redis_cache_status": redis_cache_status,
         "rq_worker_count": rq_worker_count,
-        "rq_queue_depth": rq_queue_depth,
-        "rq_search_queue_depth": rq_search_queue_depth,
-        "rq_notifications_queue_depth": rq_notifications_queue_depth,
-        "rq_ocr_queue_depth": rq_ocr_queue_depth,
+        "rq_queue_depth": queue_depths["default"],
+        "rq_search_queue_depth": queue_depths["search"],
+        "rq_notifications_queue_depth": queue_depths["notifications"],
+        "rq_ocr_queue_depth": queue_depths["ocr"],
+        "rq_wait_minutes": queue_waits,
         "rq_failed_job_count": rq_failed_job_count,
         "rq_dlq_jobs": rq_dlq_jobs,
         "config_matrix": _build_config_overview_matrix(),

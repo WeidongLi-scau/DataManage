@@ -9,8 +9,8 @@
   </div>
   <p class="pp-meta">成员离组、停用或降为只读后，名下未完成的任务需要改派。改派仅更换负责人，保留进度、期限和依赖关系。</p>
   <nav class="pp-line" aria-label="核查范围">
-    <a class="button {% if scope == 'pending' %}primary{% else %}secondary{% endif %}" href="?view=responsibilities"{% if scope == 'pending' %} aria-current="page"{% endif %}>待改派 {{ pending }} 项</a>
-    <a class="button {% if scope == 'all' %}primary{% else %}secondary{% endif %}" href="?view=responsibilities&amp;scope=all"{% if scope == 'all' %} aria-current="page"{% endif %}>全部未完成 {{ active_count }} 项</a>
+    <a class="button {% if scope == 'pending' %}primary{% else %}secondary{% endif %}" href="?view=responsibilities"{% if scope == 'pending' %} aria-current="true"{% endif %}>待改派 {{ pending }} 项</a>
+    <a class="button {% if scope == 'all' %}primary{% else %}secondary{% endif %}" href="?view=responsibilities&amp;scope=all"{% if scope == 'all' %} aria-current="true"{% endif %}>全部未完成 {{ active_count }} 项</a>
   </nav>
 </div>
 {% if pending or scope == 'all' and active_count or query or owner_id %}

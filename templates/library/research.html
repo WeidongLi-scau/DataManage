@@ -98,7 +98,8 @@
 <option value="verify"{% if status == 'verify' %} selected{% endif %}>待复验</option></select></label><button class="button primary">搜索</button></form>
     {% endif %}
     <section class="rd-panel">
-      <div class="rd-line"><h2>{% if saved %}新增与换版{% else %}资料{% endif %} · {{ page.paginator.count }}</h2></div>
+      <div class="rd-line"><h2>{% if saved %}新增与换版 · 目前可见 {{ page.paginator.count }} 份{% else %}资料 · {{ page.paginator.count }}{% endif %}</h2></div>
+      {% if saved %}<p class="muted">这里只显示本次通知中仍可查看的匹配项。权限、版本或筛选条件发生变化后，数量可能减少。<a href="{% url 'notifications' %}">返回站内通知</a></p>{% endif %}
       {% if active == "quality" %}
         {% for item in page %}
           <article class="rd-item">

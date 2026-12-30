@@ -30,6 +30,7 @@
 <search class="search-surface">
   <form id="home-search-form" class="search-form" aria-label="资料检索与筛选" method="get" action="{% url 'home' %}" data-facets-url="{% url 'search_contextual_facets' %}">
     <input type="hidden" name="view" value="{{ view_mode }}" data-view-input{% if view_mode == 'list' %} disabled{% endif %}>
+    {% if selected_sort and not page_obj.object_list or selected_sort and view_mode == 'passages' %}<input type="hidden" name="sort" value="{{ selected_sort }}">{% endif %}
     <div class="search-box">
       <label class="visually-hidden" for="search-query">搜索资料</label>
       {% ui_icon 'i-search' 'icon search-icon' %}
@@ -38,7 +39,7 @@
       <button class="button secondary" type="submit">搜索</button>
     </div>
     <p class="search-passage-hint muted" data-passage-empty-hint role="status" aria-live="polite" hidden></p>
-    <details class="search-filters-disclosure" data-mobile-filters open{% if folder_error %} data-keep-open="1"{% endif %}>
+    <details class="search-filters-disclosure" data-mobile-filters{% if folder_error %} open data-keep-open="1"{% endif %}>
       <summary class="search-filters-summary">
         <span>筛选条件</span>
         <span class="search-filters-summary-meta">
@@ -87,6 +88,7 @@
                 <select id="search-starred" name="starred" data-searchable="false">
                   <option value="">全部资料</option>
                   <option value="1" {% if starred_filter == '1' %}selected{% endif %}>仅已收藏</option>
+                  <option value="0" {% if starred_filter == '0' %}selected{% endif %}>仅未收藏</option>
                 </select>
               </label>
               <label for="search-recursive">文件夹范围
@@ -192,12 +194,13 @@
           </div>
         </div>
         {% if page_obj.paginator.count and contextual_facets.tags %}
+          <details class="facet-disclosure"><summary>热门标签</summary>
           <div class="contextual-facet-tags" data-contextual-tags aria-label="热门标签分面">
             <span class="contextual-facet-title">标签分面：</span>
             {% for tag_item in contextual_facets.tags|slice:":6" %}
               <a class="chip-filter tag-link facet-tag-link{% if tag_item.is_active %} is-active{% endif %}" href="{{ tag_item.toggle_url }}" data-facet-tag="{{ tag_item.name }}"{% if tag_item.is_active %} aria-current="true"{% endif %}>{{ tag_item.name }} <span class="tabular">({{ tag_item.count }})</span></a>
             {% endfor %}
-          </div>
+          </div></details>
         {% endif %}
       </div>
       {% if selected_folder %}
@@ -288,6 +291,8 @@
                   {% endif %}
                   {% if hit.page_number %}
                     <span class="passage-page-badge">第 {{ hit.page_number }} 页</span>
+                  {% else %}
+                    <span class="passage-page-badge">片段 #{{ hit.chunk_index|add:1 }}</span>
                   {% endif %}
                 {% endif %}
               </div>
@@ -299,7 +304,7 @@
                 <a class="button sm ghost" href="{{ hit.detail_url }}">查看详情</a>
               </div>
             </div>
-            <p class="passage-snippet">{{ hit.highlighted_snippet|default:hit.snippet }}</p>
+            <p class="passage-snippet">{% if hit.matched_synonym %}<span class="snippet-source">同义词</span> {% endif %}{{ hit.highlighted_snippet|default:hit.snippet }}</p>
             <div class="passage-card-meta">
               {% if not hit.same_doc_prev %}
                 {% if hit.folder_url %}
@@ -325,13 +330,14 @@
                   </div>
                 {% endif %}
               {% endif %}
-              <span class="muted tabular">片段 #{{ hit.chunk_index|add:1 }}</span>
+              {% if hit.version_number %}<span class="muted tabular">v{{ hit.version_number }}</span>{% endif %}
+              {% if hit.page_number %}<span class="muted tabular">片段 #{{ hit.chunk_index|add:1 }}</span>{% endif %}
             </div>
           </li>
         {% endfor %}
       </ol>
     {% else %}
-      {% include 'library/partials/empty_state.html' with empty_icon="search" empty_title="没有匹配的段落" empty_description="调整关键词或移除下方筛选条件后重试，也可切换回按资料视图查看标题与元数据匹配。" empty_relax_links=empty_relax_links empty_secondary_url=view_list_url empty_secondary_label="切换为列表视图" %}
+      {% include 'library/partials/empty_state.html' with empty_icon="search" empty_title="没有匹配的段落" empty_description="未找到已索引的匹配段落。解析尚未完成的正文暂时无法检索，可切换到资料列表查看标题和处理状态。" empty_relax_links=empty_relax_links empty_secondary_url=view_list_url empty_secondary_label="切换为列表视图" %}
     {% endif %}
   {% elif page_obj.object_list %}
     <form method="post" action="{% url 'bulk_materials' %}" class="bulk-select-form">
@@ -353,17 +359,20 @@
           <label class="results-sort-control">
             <span class="visually-hidden">排序方式</span>
             <select name="sort" form="home-search-form" data-searchable="false" data-sort-autosubmit aria-label="排序方式">
-              {% if query %}<option value="relevance" {% if sort_filter == 'relevance' %}selected{% endif %}>相关度优先</option>{% endif %}
-              <option value="-created_at" {% if sort_filter == '-created_at' %}selected{% endif %}>最新上传</option>
-              <option value="created_at" {% if sort_filter == 'created_at' %}selected{% endif %}>最早上传</option>
-              <option value="-updated_at" {% if sort_filter == '-updated_at' %}selected{% endif %}>最近更新</option>
-              <option value="updated_at" {% if sort_filter == 'updated_at' %}selected{% endif %}>较早更新</option>
-              <option value="-document_date" {% if sort_filter == '-document_date' %}selected{% endif %}>资料日期较新</option>
-              <option value="document_date" {% if sort_filter == 'document_date' %}selected{% endif %}>资料日期较早</option>
-              <option value="original_name" {% if sort_filter == 'original_name' %}selected{% endif %}>文件名 A–Z</option>
-              <option value="-original_name" {% if sort_filter == '-original_name' %}selected{% endif %}>文件名 Z–A</option>
-              <option value="-file_size" {% if sort_filter == '-file_size' %}selected{% endif %}>文件从大到小</option>
-              <option value="file_size" {% if sort_filter == 'file_size' %}selected{% endif %}>文件从小到大</option>
+              <option value="" {% if not selected_sort %}selected{% endif %}>自动排序{% if query %}（相关度）{% else %}（最新）{% endif %}</option>
+              {% if query or selected_sort == "relevance" %}<option value="relevance" {% if selected_sort == 'relevance' %}selected{% endif %}>相关度优先</option>{% endif %}
+              <option value="-created_at" {% if selected_sort == '-created_at' %}selected{% endif %}>最新上传</option>
+              <option value="created_at" {% if selected_sort == 'created_at' %}selected{% endif %}>最早上传</option>
+              <option value="-updated_at" {% if selected_sort == '-updated_at' %}selected{% endif %}>最近更新</option>
+              <option value="updated_at" {% if selected_sort == 'updated_at' %}selected{% endif %}>较早更新</option>
+              <option value="-document_date" {% if selected_sort == '-document_date' %}selected{% endif %}>资料日期较新</option>
+              <option value="document_date" {% if selected_sort == 'document_date' %}selected{% endif %}>资料日期较早</option>
+              <option value="title" {% if selected_sort == 'title' %}selected{% endif %}>标题 A–Z</option>
+              <option value="-title" {% if selected_sort == '-title' %}selected{% endif %}>标题 Z–A</option>
+              <option value="original_name" {% if selected_sort == 'original_name' %}selected{% endif %}>文件名 A–Z</option>
+              <option value="-original_name" {% if selected_sort == '-original_name' %}selected{% endif %}>文件名 Z–A</option>
+              <option value="-file_size" {% if selected_sort == '-file_size' %}selected{% endif %}>文件从大到小</option>
+              <option value="file_size" {% if selected_sort == 'file_size' %}selected{% endif %}>文件从小到大</option>
             </select>
           </label>
           <button type="button" class="button sm secondary results-sort-apply" data-sort-apply hidden>应用排序</button>
@@ -410,8 +419,8 @@
                   </td>
                   <th scope="row">
                     <div class="material-table-title-cell">
-                      <a class="material-title" href="{{ material.detail_url }}">{{ material.highlighted_title|default:material.title }}</a>
-                      {% if material.search_snippet %}<p class="material-description">{{ material.search_snippet }}</p>{% endif %}
+                      <a{% if material.is_result_target %} id="result-target"{% endif %} class="material-title" href="{{ material.detail_url }}">{{ material.highlighted_title|default:material.title }}</a>
+                      {% if material.search_snippet %}<p class="material-description"><span class="snippet-source">{{ material.search_snippet_source }}</span> {{ material.search_snippet }}</p>{% endif %}
                       {% if material.matched_page %}
                         <div class="matched-page-row">
                           <a class="matched-page-link" href="{{ material.matched_detail_url }}" aria-label="命中第 {{ material.matched_page }} 页{% if material.matched_page_count > 1 %} · 共 {{ material.matched_page_count }} 页{% endif %}：{{ material.title }}">命中第 {{ material.matched_page }} 页{% if material.matched_page_count > 1 %}<span class="matched-page-count"> · 共 {{ material.matched_page_count }} 页</span>{% endif %}</a>
@@ -420,7 +429,7 @@
                     </div>
                   </th>
                   <td data-label="类型">
-                    <span class="card-thumb-ext" data-ext="{{ material.ext_data }}">{{ material.ext_badge }}</span>
+                    <span class="card-thumb-ext" data-ext="{{ material.ext_data }}">{{ material.ext_badge }}</span>{% if material.current_version_id %} v{{ material.current_version.version_number }}{% endif %}
                   </td>
                   <td data-label="归档位置">
                     {% if material.location_path %}
@@ -493,11 +502,10 @@
     </div>
     {% url 'upload' as upload_url %}
     {% url 'home' as home_url %}
-    {% url 'recycle_bin' as recycle_bin_url %}
     {% if has_filters %}
       {% include 'library/partials/empty_state.html' with empty_icon="search" empty_title="没有符合条件的资料" empty_description="可调整关键词或清除筛选条件后重试。" empty_relax_links=empty_relax_links empty_primary_url=home_url empty_primary_label="清除筛选" empty_primary_variant="secondary" empty_secondary_url=recycle_bin_url empty_secondary_label="查看回收站" %}
     {% else %}
-      {% include 'library/partials/empty_state.html' with empty_icon="search" empty_title="资料库还没有内容" empty_description="上传第一份资料即可开始全文检索。" empty_primary_url=upload_url empty_primary_label="上传第一份资料" empty_primary_variant="secondary" empty_secondary_url=recycle_bin_url empty_secondary_label="查看回收站" %}
+      {% include 'library/partials/empty_state.html' with empty_icon="search" empty_title="暂无可见资料" empty_description="上传第一份资料即可开始全文检索。" empty_primary_url=upload_url empty_primary_label="上传第一份资料" empty_primary_variant="secondary" empty_secondary_url=recycle_bin_url empty_secondary_label="查看回收站" %}
     {% endif %}
   {% endif %}
   {% if page_obj.paginator.num_pages > 1 %}<nav class="pagination" aria-label="{% if view_mode == 'passages' %}段落结果分页{% else %}资料列表分页{% endif %}">{% if page_obj.has_previous %}<a href="?{{ pagination_query }}&amp;page={{ page_obj.previous_page_number }}">{% ui_icon 'i-arrow-left' %}<span>上一页</span></a>{% endif %}<span class="tabular">第 {{ page_obj.number }} / {{ page_obj.paginator.num_pages }} 页</span>{% if page_obj.has_next %}<a href="?{{ pagination_query }}&amp;page={{ page_obj.next_page_number }}"><span>下一页</span>{% ui_icon 'i-arrow-right' %}</a>{% endif %}</nav>{% endif %}

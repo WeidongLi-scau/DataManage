@@ -1,0 +1,29 @@
+<section class="workbench-card workbench-priority" aria-labelledby="wb-priority-heading">
+  <div class="workbench-card-head">
+    <h2 id="wb-priority-heading">优先处理</h2>
+    <span class="workbench-item-meta">本人待办 · <time datetime="{{ now|date:'c' }}">{{ now|date:"n月j日 H:i" }}</time></span>
+  </div>
+  <ol class="workbench-list">
+    {% for row in priorities %}
+      <li class="workbench-item" data-source="{{ row.source }}">
+        <a class="workbench-next" href="{{ row.url }}">
+          <span class="workbench-item-meta">
+            {% if row.agenda_date %}
+              <span class="workbench-pill{% if row.agenda_date < today %} is-overdue{% elif row.agenda_date == today %} is-soon{% endif %}">
+                {% if row.agenda_date < today %}已逾期{% elif row.agenda_date == today %}今天截止{% else %}截止{% endif %}
+                <time datetime="{{ row.agenda_date|date:'Y-m-d' }}">{{ row.agenda_date|date:"Y-m-d" }}</time>
+              </span>
+            {% else %}<span class="workbench-pill">无期限</span>{% endif %}
+            <span>{% if row.source == 'task' %}项目任务{% elif row.source == 'meeting' %}组会任务{% else %}资料审阅{% endif %}</span>
+            {% if row.blocked %}<span class="workbench-pill is-soon">前置未完成</span>{% endif %}
+            {% if row.project_names %}<span>{{ row.project_names|join:" · " }}</span>{% endif %}
+          </span>
+          <span class="workbench-item-top">
+            <span class="workbench-item-title">{{ row.title }}</span>
+            <span class="workbench-action">{% if row.source == 'review' %}进入审阅{% elif row.source == 'meeting' %}查看行动项{% elif row.needs_reassignment %}待改派 · 联系负责人{% elif row.blocked %}查看依赖{% else %}查看任务{% endif %}</span>
+          </span>
+        </a>
+      </li>
+    {% endfor %}
+  </ol>
+</section>

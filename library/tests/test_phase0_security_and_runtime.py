@@ -3,6 +3,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import time
 from unittest.mock import patch
@@ -978,6 +979,12 @@ class RuntimeSignalsThrottleAndSQLitePragmasTests(TestCase):
                     file_fk = cur.fetchone()[0]
                     cur.execute("PRAGMA journal_mode;")
                     file_journal = str(cur.fetchone()[0]).lower()
+                    cur.execute("PRAGMA mmap_size;")
+                    mapped = cur.fetchone()
+                    if mapped and sys.maxsize > 2**32:
+                        # SQLite can clamp the requested size to a smaller compile-time limit.
+                        cur.execute("PRAGMA mmap_size=1073741824;")
+                        self.assertEqual(mapped, cur.fetchone())
                 self.assertEqual(file_busy, 15000)
                 self.assertEqual(file_fk, 1)
                 self.assertEqual(file_journal, "wal")

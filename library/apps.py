@@ -1,4 +1,5 @@
 import logging
+import sys
 
 from django.apps import AppConfig
 
@@ -25,6 +26,9 @@ def _configure_sqlite_connection(sender, connection, **kwargs):
             current_mode = str(row[0]).lower() if row and row[0] is not None else ""
             if current_mode != "wal":
                 cursor.execute("PRAGMA journal_mode=WAL;")
+            if sys.maxsize > 2**32:
+                # Read file-backed pages on demand, without copying large scans through the page cache.
+                cursor.execute("PRAGMA mmap_size=1073741824;")
     finally:
         cursor.close()
 

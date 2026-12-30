@@ -7,6 +7,7 @@
 <section class="manage-panel" aria-labelledby="saved-filters-list-heading">
   <h2 id="saved-filters-list-heading">我的筛选组合 · <span class="tabular">{{ saved_filters|length }}</span> 项</h2>
   {% if saved_filters %}
+    <p class="muted">订阅默认关闭。开启后，周期维护按本地检索条件检查新资料和新版本，每个订阅对同一版本只提醒一次。<a href="{% url 'notifications' %}">查看站内通知</a></p>
     <ul class="saved-filter-manage-list" data-kbd-list>
       {% for sf in saved_filters %}
         <li class="saved-filter-manage-row">
@@ -16,8 +17,8 @@
               <span class="tag">{{ sf.scope_label }}</span>
             </div>
             <small class="muted tabular">更新于 <time datetime="{{ sf.updated_at|date:'c' }}">{{ sf.updated_at|date:'Y-m-d H:i' }}</time></small>
-            {% if sf.subscription %}<small class="muted">最近成功 · {{ sf.subscription.last_success|date:"Y-m-d H:i"|default:"尚未运行" }} ·
-            {% if sf.subscription.failed_at %}上次检查失败，下轮维护重试{% elif sf.subscription.backlog %}上轮待补齐 {{ sf.subscription.backlog }} 条，下轮维护继续{% else %}下次检查 · {{ sf.subscription.next_run|date:"Y-m-d H:i" }}{% endif %}</small>{% endif %}
+            {% if sf.subscription %}<small class="muted">最近成功 · {{ sf.subscription.last_success|date:"Y-m-d H:i"|default:"暂无" }} ·
+            {% if sf.subscription.failed_at %}{{ sf.subscription.failed_at|date:"Y-m-d H:i" }} 检查失败，下轮维护重试{% elif sf.subscription.backlog %}上轮待补齐 {{ sf.subscription.backlog }} 条，下轮维护继续{% else %}下次检查 · {{ sf.subscription.next_run|date:"Y-m-d H:i" }} 起的首轮维护{% endif %}</small>{% endif %}
             <code class="saved-filter-query">{{ sf.query_string }}</code>
           </div>
           <div class="saved-filter-manage-actions">

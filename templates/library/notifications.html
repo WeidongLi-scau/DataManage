@@ -11,6 +11,7 @@
     </div>
   </div>
   <div class="heading-actions">
+    <a class="button secondary" href="{% url 'saved_filters' %}">管理订阅</a>
     {% if unread_count %}
       <form method="post" action="{{ mark_all_read_url|default:'/notifications/read-all/' }}" class="inline-action-form" data-notif-mark-all-form>
         {% csrf_token %}

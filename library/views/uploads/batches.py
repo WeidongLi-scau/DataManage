@@ -1,56 +1,59 @@
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
-from django.db.models import Count, Prefetch, Q
+from django.db.models import Count, Exists, OuterRef, Q
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from django.views.decorators.cache import never_cache
 
-from ...models import MaterialVersion, UploadBatch, UploadBatchItem
-from ...permissions import can_manage_material, is_restricted_security_role, managed_group_id_set
+from ...models import MaterialTextChunk, MaterialVersion, UploadBatch
+from ...permissions import can_write_folder, is_unrestricted_staff, manageable_material_ids
+from ...services.folders import build_folder_path_map
 from ...services.validation import strip_nul
 from ._helpers import _ensure_batch_items_accessible
+
+
+def _batch_items(user, batch_id, *, show_index=False):
+    """Resolve current versions and allowed actions identically on refresh and on initial load."""
+    batch = get_object_or_404(UploadBatch, pk=batch_id)
+    is_admin = is_unrestricted_staff(user)
+    if not (is_admin or batch.created_by_id == user.pk):
+        raise Http404
+    query = (
+        batch.items.select_related("material__folder__group", "material__current_version")
+        .defer("material__current_version__extracted_text")
+        .prefetch_related("material__groups")
+    )
+    if show_index:
+        query = query.annotate(
+            has_chunks=Exists(MaterialTextChunk.objects.filter(version_id=OuterRef("material__current_version_id")))
+        )
+    items = list(query)
+    if not is_admin:
+        _ensure_batch_items_accessible(user, items)
+    failed = []
+    for item in items:
+        if item.material_id and item.material.current_version_id:
+            version = item.material.current_version
+            item.status = version.status
+            item.error_message = version.error_message
+            if version.status == MaterialVersion.Status.FAILED and not item.material.deleted_at:
+                failed.append(item.material)
+    retry_ids = manageable_material_ids(user, failed)
+    for item in items:
+        item.can_retry = item.material_id in retry_ids
+        item.status_label = (
+            "入库失败"
+            if item.status == MaterialVersion.Status.FAILED and not item.material_id
+            else item.get_status_display()
+        )
+    return batch, items
 
 
 @login_required
 @never_cache
 def upload_batch_detail(request, batch_id):
-    batch = get_object_or_404(
-        UploadBatch.objects.prefetch_related(
-            Prefetch(
-                "items",
-                queryset=UploadBatchItem.objects.select_related(
-                    "material",
-                    "material__folder",
-                    "material__folder__group",
-                    "material__current_version",
-                )
-                .defer("material__current_version__extracted_text")
-                .prefetch_related("material__groups"),
-            )
-        ),
-        pk=batch_id,
-    )
-    is_admin = bool(
-        (request.user.is_staff or request.user.is_superuser) and not is_restricted_security_role(request.user)
-    )
-    if not (is_admin or batch.created_by_id == request.user.id):
-        raise Http404
-    managed_ids = None if is_admin else managed_group_id_set(request.user)
-    all_items = list(batch.items.all())
-    if not is_admin:
-        _ensure_batch_items_accessible(request.user, all_items)
-    for item in all_items:
-        ver = item.material.current_version if item.material_id and item.material.current_version_id else None
-        if ver is not None:
-            item.status = ver.status
-            item.error_message = ver.error_message
-            item.can_retry = bool(
-                ver.status == MaterialVersion.Status.FAILED
-                and (is_admin or can_manage_material(request.user, item.material, managed_group_ids=managed_ids))
-            )
-        else:
-            item.can_retry = False
+    batch, all_items = _batch_items(request.user, batch_id, show_index=True)
     status_filter = strip_nul(request.GET.get("status", "")).strip().lower()
     if status_filter not in {"", "failed", "pending", "ready"}:
         status_filter = ""
@@ -71,18 +74,26 @@ def upload_batch_detail(request, batch_id):
         filtered_items = [item for item in all_items if item.status == MaterialVersion.Status.READY]
     else:
         filtered_items = all_items
-    target_folder_id = next(
-        (
-            item.material.folder_id
-            for item in all_items
-            if item.material_id
-            and item.material.folder_id
-            and item.material.folder
-            and item.material.folder.deleted_at is None
-        ),
-        None,
+    # A batch can span multiple directories. Never pick an arbitrary first item's folder.
+    folders = {
+        item.material.folder_id: item.material.folder
+        for item in all_items
+        if item.material_id and not item.material.deleted_at
+    }
+    target = next(iter(folders.values())) if len(folders) == 1 else None
+    reupload_url = reverse("upload")
+    if target and not target.deleted_at and target.group.is_active and can_write_folder(request.user, target):
+        reupload_url += f"?folder={target.pk}"
+    paths = build_folder_path_map(
+        pk for pk, folder in folders.items() if folder and not folder.deleted_at and folder.group.is_active
     )
-    reupload_url = f"{reverse('upload')}?folder={target_folder_id}" if target_folder_id else reverse("upload")
+    for item in filtered_items:
+        if item.material_id and not item.material.deleted_at:
+            item.visible_path = paths.get(item.material.folder_id, "")
+            item.public = any(group.is_active and group.is_public for group in item.material.groups.all())
+    missing_count = sum(
+        1 for item in all_items if item.status == MaterialVersion.Status.FAILED and not item.material_id
+    )
     return render(
         request,
         "library/upload_batch.html",
@@ -95,65 +106,36 @@ def upload_batch_detail(request, batch_id):
             "pending_count": pending_count,
             "status_filter": status_filter,
             "reupload_url": reupload_url,
+            "missing_count": missing_count,
         },
     )
 
 
 @login_required
 def upload_batch_status(request, batch_id):
-    batch = get_object_or_404(UploadBatch.objects.select_related("created_by"), pk=batch_id)
-    is_admin = bool(
-        (request.user.is_staff or request.user.is_superuser) and not is_restricted_security_role(request.user)
-    )
-    if not (is_admin or batch.created_by_id == request.user.id):
-        raise Http404
-    items = list(
-        batch.items.select_related(
-            "material",
-            "material__folder",
-            "material__folder__group",
-            "material__current_version",
-        )
-        .defer("material__current_version__extracted_text")
-        .prefetch_related("material__groups")
-        .order_by("id")
-    )
-    if not is_admin:
-        _ensure_batch_items_accessible(request.user, items)
-    managed_ids = None if is_admin else managed_group_id_set(request.user)
-    status_labels = dict(MaterialVersion.Status.choices)
+    batch, items = _batch_items(request.user, batch_id)
     ready_count = 0
     pending_count = 0
     failed_count = 0
     serialized_items = []
     for item in items:
         ver = item.material.current_version if item.material_id and item.material.current_version_id else None
-        effective_status = ver.status if ver is not None else item.status
-        err_msg = (ver.error_message if ver is not None else item.error_message) or ""
-        if effective_status == MaterialVersion.Status.READY:
+        if item.status == MaterialVersion.Status.READY:
             ready_count += 1
-        elif effective_status == MaterialVersion.Status.FAILED:
+        elif item.status == MaterialVersion.Status.FAILED:
             failed_count += 1
         else:
             pending_count += 1
-        can_retry = bool(
-            item.material_id
-            and ver is not None
-            and ver.status == MaterialVersion.Status.FAILED
-            and (is_admin or can_manage_material(request.user, item.material, managed_group_ids=managed_ids))
-        )
         serialized_items.append(
             {
                 "id": item.pk,
                 "material_id": item.material_id,
                 "original_name": item.original_name,
-                "status": effective_status,
-                "status_label": status_labels.get(effective_status, effective_status),
-                "error_message": err_msg,
-                "can_retry": can_retry,
-                "retry_url": reverse("retry_processing", args=[item.material_id, ver.pk])
-                if can_retry and item.material_id and ver is not None
-                else "",
+                "status": item.status,
+                "status_label": item.status_label,
+                "error_message": item.error_message or "",
+                "can_retry": item.can_retry,
+                "retry_url": reverse("retry_processing", args=[item.material_id, ver.pk]) if item.can_retry else "",
                 "detail_url": reverse("material_detail", args=[item.material_id]) if item.material_id else "",
             }
         )

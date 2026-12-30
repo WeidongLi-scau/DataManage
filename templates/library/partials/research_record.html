@@ -5,7 +5,9 @@
     <a href="{% url 'material_detail' material.pk %}#sec-relations">管理关联资料</a>
     <a href="{% url 'research_evidence' %}?material={{ material.pk }}">查找原文证据</a>
   </div>
-  <a href="{% url 'upload' %}{% if material.folder_id %}?folder={{ material.folder_id }}{% endif %}">补交资料</a>
+  {% if can_supplement %}
+    <a href="{% url 'upload' %}{% if supplement_folder %}?folder={{ supplement_folder }}{% endif %}">补交资料</a>
+  {% endif %}
 </div>
 {% if material.current_version_id %}<div class="rd-line"><strong>已核对 {{ complete }}/{{ rows|length }}</strong>
 {% if material.missing_label %}<a href="#delivery">下一步 · 核对{{ material.missing_label }}</a>{% elif material.version_changed %}<a href="#delivery">版本已变 · 重新核对</a>{% else %}必交项齐全{% endif %}</div>{% endif %}

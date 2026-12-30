@@ -792,7 +792,12 @@
   }
 
   @media (pointer: coarse) {
-    .pub-cite-disclosure summary {
+    .pub-filters-summary,
+    .pub-cite-disclosure summary,
+    .pub-header-more-disclosure > summary,
+    .pub-list .button,
+    .pub-list .icon-button,
+    .publication-insights > summary {
       min-block-size: var(--target-size);
     }
 

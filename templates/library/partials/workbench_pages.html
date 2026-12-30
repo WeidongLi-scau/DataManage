@@ -1,0 +1,7 @@
+{% if visible|length < items|length %}
+  <footer class="workbench-card-footer">
+    <a class="table-action" href="?queue={{ key }}&amp;page=1#{{ anchor }}">{% if key == 'unassigned_reviews' %}展开本页并批量指派 / 整理{% else %}展开本页{% endif %}（{{ items|length }} 项）</a>
+  </footer>
+{% else %}
+  {% include "library/partials/queue_pages.html" %}
+{% endif %}

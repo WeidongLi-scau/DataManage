@@ -1,0 +1,34 @@
+<section class="workbench-summary" aria-label="工作台待办概览">
+  <a class="workbench-stat{% if not assigned_reviews %} is-zero{% else %} is-alert{% endif %}" href="#wb-reviews">
+    <span class="workbench-stat-label">待我审阅</span>
+    <strong class="workbench-stat-value tabular">{{ wb_card_counts.reviews }}</strong>
+  </a>
+  {% if can_manage_any_group %}
+    <a class="workbench-stat{% if not unassigned_in_review %} is-zero{% else %} is-alert{% endif %}" href="#wb-unassigned-reviews">
+      <span class="workbench-stat-label">待指派审阅</span>
+      <strong class="workbench-stat-value tabular">{{ wb_card_counts.unassigned_reviews }}</strong>
+    </a>
+  {% endif %}
+  {% if plan_tasks %}<a class="workbench-stat" href="#wb-plan"><span class="workbench-stat-label">项目任务</span><strong class="workbench-stat-value tabular">{{ plan_tasks.0.total }}</strong></a>{% endif %}
+  {% if meeting_tasks %}<a class="workbench-stat" href="#wb-meetings"><span class="workbench-stat-label">组会任务</span><strong class="workbench-stat-value tabular">{{ meeting_count }}</strong></a>{% endif %}
+  <a class="workbench-stat{% if not my_drafts %} is-zero{% endif %}" href="#wb-drafts">
+    <span class="workbench-stat-label">我的草稿</span>
+    <strong class="workbench-stat-value tabular">{{ wb_card_counts.drafts }}</strong>
+  </a>
+  <a class="workbench-stat{% if not upcoming_deadlines %} is-zero{% else %} is-alert{% endif %}" href="#wb-deadlines">
+    <span class="workbench-stat-label">资料截止日期</span>
+    <strong class="workbench-stat-value tabular">{{ wb_card_counts.deadlines }}</strong>
+  </a>
+  <a class="workbench-stat{% if not unresolved_annotations %} is-zero{% endif %}" href="#wb-annotations">
+    <span class="workbench-stat-label">未解决批注</span>
+    <strong class="workbench-stat-value tabular">{{ wb_card_counts.annotations }}</strong>
+  </a>
+  <a class="workbench-stat{% if not unread_notifications %} is-zero{% else %} is-alert{% endif %}" href="#wb-notifications">
+    <span class="workbench-stat-label">未读通知</span>
+    <strong class="workbench-stat-value tabular">{{ wb_card_counts.notifications }}</strong>
+  </a>
+  <a class="workbench-stat{% if not expiring_pats %} is-zero{% else %} is-danger{% endif %}" href="#wb-tokens">
+    <span class="workbench-stat-label">即将过期令牌</span>
+    <strong class="workbench-stat-value tabular">{{ wb_card_counts.tokens }}</strong>
+  </a>
+</section>

@@ -26,7 +26,7 @@
   <label>进度<select name="due" data-native-select="true"><option value="">全部进度</option>
     <option value="open"{% if due == 'open' %} selected{% endif %}>未完成</option>
     <option value="late"{% if due == 'late' %} selected{% endif %}>已逾期</option>
-    <option value="soon"{% if due == 'soon' %} selected{% endif %}>未来 7 天到期</option>
+    <option value="soon"{% if due == 'soon' %} selected{% endif %}>今天至 7 天后到期</option>
     <option value="blocked"{% if due == 'blocked' %} selected{% endif %}>前置未完成</option>
   </select></label>
   {% endif %}

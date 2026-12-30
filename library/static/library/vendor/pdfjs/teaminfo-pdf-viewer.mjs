@@ -374,6 +374,7 @@ function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUr
   let textToggleBtn = root.querySelector("[data-pdf-text-toggle]");
   let scrollModeBtn = root.querySelector("[data-pdf-scroll-mode-toggle]");
   let moreTrigger = root.querySelector("[data-pdf-more-trigger]");
+  let stopOverflowSync;
   let morePopover = root.querySelector("[data-pdf-more-popover]");
   let sepiaToggleBtn = root.querySelector("[data-pdf-sepia-toggle]");
   let copyLinkBtn = root.querySelector("[data-pdf-copy-link]");
@@ -706,6 +707,7 @@ function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUr
       const mql = window.matchMedia("(max-width: 47.999rem)");
       if (typeof mql.addEventListener === "function") {
         mql.addEventListener("change", syncMobileOverflowItems);
+        stopOverflowSync = () => mql.removeEventListener("change", syncMobileOverflowItems);
       }
     }
     moreTrigger.addEventListener("click", syncMobileOverflowItems);
@@ -959,6 +961,7 @@ function ensureControls(root, instanceId, { previewIsShare, isFragment, detailUr
     annotateBtn,
     annBadge,
     moreTrigger,
+    stopOverflowSync,
     morePopover,
     sepiaToggleBtn,
     copyLinkBtn,
@@ -3137,10 +3140,8 @@ export function mountPdfViewer(root) {
         ? detailUrl
         : `${window.location.origin}${window.location.pathname}`;
     const targetUrl = new URL(baseHref, window.location.origin);
-    const linkQuery = activeQuery || (controls.searchInput?.value || "").trim();
-    if (linkQuery) {
-      targetUrl.searchParams.set("q", linkQuery);
-    }
+    // Page links are shareable. Keep searches and list origins private.
+    targetUrl.search = "";
     targetUrl.hash = `page=${currentPage}`;
     const canonicalUrl = targetUrl.toString();
     const okMsg = `已复制第 ${currentPage} 页链接`;
@@ -3317,6 +3318,7 @@ export function mountPdfViewer(root) {
     document.removeEventListener("teaminfo:pdf-paper-tone-change", handleToneSync);
     root.removeEventListener("keydown", handleRootKeydown);
     root.removeEventListener("teaminfo:preview-panel-shown", handlePanelShown);
+    controls.stopOverflowSync?.();
     if (delegatedToCore) {
       core.closeAnchoredPopover(controls.morePopover, { restoreFocus: false });
     } else {

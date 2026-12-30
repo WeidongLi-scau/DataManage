@@ -8,6 +8,13 @@
   {% include 'library/partials/page_header.html' with header_title="Agent API 与 Skill 接入引导" header_meta=meta_str header_meta_inline=True header_ghost_url=skill_guide_url header_ghost_label="查看接入教程" header_ghost2_url=skill_settings_url header_ghost2_label="返回个人设置" %}
 {% endwith %}
 
+<nav class="section-jumps" aria-label="接入步骤">
+  <a href="#skill-pat-heading">只读接入</a>
+  <a href="#skill-install-heading">安装</a>
+  <a href="#skill-verify-heading">连通性自检</a>
+  <a href="#skill-search-heading">检索与同步预检</a>
+</nav>
+
 {% include 'library/partials/pat_panel.html' with action_url='agent_skill' id_prefix='skill-' heading_text='访问令牌（PAT）' lead_text='默认仅勾选 read 只读权限，可按需收窄至指定项目组；Agent API 不提供永久清理回收站接口。' create_heading='快速生成令牌' create_aria_label='生成 Agent 访问令牌' list_heading='我的令牌' empty_heading='尚未生成访问令牌' empty_hint='在上方填写名称生成后，即可在下方完成 CLI 与 Agent 接入。' show_full_times=False %}
 
 <section class="manage-panel skill-panel" aria-labelledby="skill-install-heading">
@@ -133,6 +140,16 @@ python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py doctor
 python3 ~/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py me --json</pre>
     </div>
     <p class="muted skill-footnote">Windows PowerShell 请将脚本路径替换为 <code class="inline-code">%USERPROFILE%\.agents\skills\teaminfo-library\scripts\teaminfo_cli.py</code>；无状态/CI 环境可直接设置 <code class="inline-code">TEAMINFO_URL</code> 与 <code class="inline-code">TEAMINFO_TOKEN</code>。</p>
+  </div>
+
+  <div class="skill-subblock">
+    <h3 id="skill-search-heading">检索与同步预检</h3>
+    <p>先核对 <code>me --json</code> 返回的账号、权限和项目。令牌只能在账号已有权限内收窄范围。MCP 只读接入选 <code>--profile read</code>。</p>
+    <pre class="code-snippet" tabindex="0" aria-label="只读检索和同步预检示例">cli="$HOME/.agents/skills/teaminfo-library/scripts/teaminfo_cli.py"
+python3 "$cli" search-passages --q "实验条件" --json
+python3 "$cli" sync push "./示例目录" --folder "&lt;目录编号&gt;" --dry-run</pre>
+    <p>先替换目录路径和编号。同步预览须显式传入 <code>--dry-run</code>，MCP 使用 <code>dry_run=true</code>。确认方向、项目、目录和版本后再写入。公开组还需 <code>--confirm-public</code>。</p>
+    <p>推送冲突（退出码 5）时，先核对远端最新版本，合并后重新预检。<a href="{{ skill_guide_url }}">查看拉取和冲突处理示例</a></p>
   </div>
 
   <details class="skill-safety-disclosure">
